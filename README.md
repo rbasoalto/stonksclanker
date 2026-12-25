@@ -45,9 +45,12 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
    Copy `.dev.vars.example` to `.dev.vars` for local development. Never commit secrets.
 3. Run locally:
    ```bash
-   npm test
-   npm run dev
+   mise run install
+   mise run check     # sync skills + typecheck + tests
+   mise run dev       # wrangler dev
    ```
+   Or use npm directly (`npm test`, `npm run dev`, etc.). `mise tasks` shows all tasks:
+   `install`, `sync-skills`, `dev`, `typecheck`, `test`, `check`, `deploy`, `hook`, `trigger`, `status`.
 4. Deploy:
    ```bash
    wrangler secret put BOLSA_PAT

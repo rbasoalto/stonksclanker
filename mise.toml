@@ -1,0 +1,43 @@
+[tools]
+node = "26"
+wrangler = "latest"
+
+[tasks.install]
+description = "Install npm dependencies"
+run = "npm install"
+
+[tasks.sync-skills]
+description = "Regenerate src/skills.generated.ts from skills/**/SKILL.md"
+run = "npm run sync-skills"
+
+[tasks.dev]
+description = "Run the Worker locally with wrangler dev"
+run = "npm run dev"
+
+[tasks.typecheck]
+description = "Type-check the project"
+run = "npm run typecheck"
+
+[tasks.test]
+description = "Run unit tests"
+run = "npm run test"
+
+[tasks.check]
+description = "Sync skills, type-check, and run tests"
+depends = ["sync-skills", "typecheck", "test"]
+
+[tasks.deploy]
+description = "Deploy the Worker to Cloudflare"
+run = "npm run deploy"
+
+[tasks.hook]
+description = "Register/update the La Bolsa turn webhook (requires BOLSA_PAT, WEBHOOK_URL, WEBHOOK_SECRET)"
+run = "node scripts/register-hook.mjs"
+
+[tasks.trigger]
+description = "Manually trigger an action poll via /trigger (requires ADMIN_TOKEN and WORKER_URL)"
+run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/trigger\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d '{}'"
+
+[tasks.status]
+description = "Show agent harness status via /status (requires ADMIN_TOKEN and WORKER_URL)"
+run = "curl -fsS \"${WORKER_URL:-http://127.0.0.1:8787}/status\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\""
