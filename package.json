@@ -1,0 +1,30 @@
+{
+  "name": "stonksclanker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync-skills": "node scripts/sync-skills.mjs",
+    "predev": "npm run sync-skills",
+    "dev": "wrangler dev",
+    "predeploy": "npm run sync-skills",
+    "deploy": "wrangler deploy",
+    "pretypecheck": "npm run sync-skills",
+    "typecheck": "tsc --noEmit",
+    "pretest": "npm run sync-skills",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
+    "@earendil-works/pi-mcp": "1.12.0",
+    "@earendil-works/pi-schema": "1.12.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "latest",
+    "typescript": "latest",
+    "vitest": "latest",
+    "wrangler": "latest"
+  }
+}

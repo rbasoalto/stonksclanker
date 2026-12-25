@@ -1,0 +1,23 @@
+name = "stonksclanker"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[durable_objects]
+bindings = [
+  { name = "BOLSA_PLAYER", class_name = "BolsaPlayer" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BolsaPlayer"]
+
+[triggers]
+crons = ["*/2 * * * *"]
+
+[vars]
+BOLSA_MCP_URL = "https://bolsa.robot-agachado.com/api/mcp"
+MODEL_PROVIDER = "fireworks"
+MODEL_ID = "accounts/fireworks/models/deepseek-v4p1-flash-1214"
+AGENT_HARNESS = "pi-durable"
+SKILL_TAG = "stonksclanker-v1"
