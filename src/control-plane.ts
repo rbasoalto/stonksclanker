@@ -437,14 +437,14 @@ export class ControlPlaneRouter {
     }
 
     // 2. Manual poll fan-out strictly to active enrolled rooms
-    if ((path === "/poll" || path === "/admin/poll") && request.method === "POST") {
+    if (path === "/admin/poll" && request.method === "POST") {
       const { status, body } = await this.runPoll();
       const nextPollAt = await this.syncAlarm("reschedule");
       return Response.json({ ...body, nextPollAt }, { status });
     }
 
     // 3. Control-plane overview status
-    if ((path === "/status" || path === "/admin/status") && request.method === "GET") {
+    if (path === "/admin/status" && request.method === "GET") {
       const rooms = this.#deps.store.listRooms();
       const active = rooms.filter((r) => r.status === "active");
       const nextPollAt = this.#deps.alarm ? await this.#deps.alarm.getAlarm() : null;
@@ -616,40 +616,7 @@ export class ControlPlaneRouter {
       return Response.json({ ok: result.synced, ...result }, { status: result.synced ? 200 : 400 });
     }
 
-    // 8. Legacy /trigger alias (requires roomId, or triggers all active rooms)
-    if (path === "/trigger" && request.method === "POST") {
-      const body = (await request.json().catch(() => ({}))) as { roomId?: string; prompt?: string };
-      if (body.roomId) {
-        const enrolled = this.#deps.store.getRoom(body.roomId);
-        const { status, data } = await this.#tableJson(body.roomId, "/trigger", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            roomId: body.roomId,
-            prompt: body.prompt,
-            config: enrolled?.overrides,
-          }),
-        });
-        return Response.json(data, { status });
-      }
-      const active = this.#deps.store.listRooms("active");
-      if (active.length === 0) {
-        return Response.json({ ok: true, activeRooms: 0, action: "none" });
-      }
-      const results = await Promise.all(
-        active.map(async (room) => {
-          const { status, data } = await this.#tableJson(room.roomId, "/trigger", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ roomId: room.roomId, prompt: body.prompt, config: room.overrides }),
-          });
-          return { roomId: room.roomId, status, result: data };
-        }),
-      );
-      return Response.json({ ok: true, triggered: results.length, results }, { status: 202 });
-    }
-
-    // 9. Per-room admin routes: /admin/rooms/:roomId[/:action]
+    // 8. Per-room admin routes: /admin/rooms/:roomId[/:action]
     const roomMatch = /^\/admin\/rooms\/([^/]+)(?:\/([^/]+))?$/.exec(path);
     if (roomMatch) {
       const roomId = decodeURIComponent(roomMatch[1]!);
@@ -695,8 +662,8 @@ export class ControlPlaneRouter {
         });
       }
 
-      // POST /admin/rooms/:roomId/attach (or /enroll) — attach clanker to an existing room
-      if ((action === "attach" || action === "enroll") && request.method === "POST") {
+      // POST /admin/rooms/:roomId/attach — attach clanker to an existing room
+      if (action === "attach" && request.method === "POST") {
         const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
         const parsedOverrides = extractOverrides(body);
         if (!parsedOverrides.ok) {
@@ -800,8 +767,8 @@ export class ControlPlaneRouter {
         return Response.json({ ok: status < 400, roomId, enrolled: updated, table: data }, { status });
       }
 
-      // GET /admin/rooms/:roomId/status (or GET /admin/rooms/:roomId)
-      if ((!action || action === "status") && request.method === "GET") {
+      // GET /admin/rooms/:roomId/status
+      if (action === "status" && request.method === "GET") {
         const enrolled = this.#deps.store.getRoom(roomId) ?? null;
         const { status, data } = await this.#tableJson(roomId, "/status", { method: "GET" });
         return Response.json({ ok: status < 400, roomId, enrolled, table: data }, { status });

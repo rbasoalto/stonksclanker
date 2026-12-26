@@ -11,8 +11,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
   - `GET /health` — unauthenticated health check.
   - `POST /webhook` — verifies Standard Webhooks HMAC-SHA256 (`webhook-id`, `webhook-timestamp`,
     `webhook-signature`), parses `{ protocolVersion, event }`, and forwards to `BolsaControlPlane`.
-  - `/admin/*` (plus aliases `GET /status`, `POST /poll`, `POST /trigger`) — authenticated with
-    `Authorization: Bearer $ADMIN_TOKEN` and routed to `BolsaControlPlane`.
+  - `/admin/*` — authenticated with `Authorization: Bearer $ADMIN_TOKEN` and routed to `BolsaControlPlane`.
 - **Control Plane DO (`src/control-plane.ts`) — `BolsaControlPlane` (singleton `"global"`)**
   - Persists room enrollment (`active` / `paused` / `completed`), per-table model/thinking overrides,
     and webhook sync state in DO SQLite (`src/enrollment-store.ts`).
@@ -38,7 +37,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
 
 | Method & Path | What it does |
 | --- | --- |
-| `GET /admin/status` *(alias `GET /status`)* | Control-plane summary, webhook sync state, and live status/usage of every active `TablePlayer` DO. |
+| `GET /admin/status` | Control-plane summary, alarm schedule, webhook sync state, and live status/usage of every active `TablePlayer` DO. |
 | `GET /admin/rooms` | Lists locally enrolled rooms alongside all seated La Bolsa rooms (`list_my_rooms`) with enrollment status merged in. |
 | `GET /admin/rooms/public?q=&filter=&limit=` | Browses public joinable La Bolsa lobbies (`list_public_rooms`). |
 | `POST /admin/rooms/join` | Joins a lobby via MCP (`{ roomId, passcode? }` or `{ invitation }`), readies up (`ready: true` by default), enrolls it as `active`, and syncs the webhook. Supports optional `modelProvider`, `modelId`, `thinkingLevel`, `skillTag`, `notes`. |
@@ -51,7 +50,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
 | `POST /admin/rooms/:roomId/trigger` | Manually triggers a turn check/play on that table (`{ prompt? }`). |
 | `POST /admin/rooms/:roomId/reset` | Resets that table's durable conversation context (`{ handoff? }`). |
 | `POST /admin/rooms/:roomId/abort` | Aborts any in-flight run on that table. |
-| `POST /admin/poll` *(alias `POST /poll`)* | Runs the filtered `poll_action_items` fan-out across active enrolled tables. |
+| `POST /admin/poll` | Runs the filtered `poll_action_items` fan-out across active enrolled tables. |
 | `POST /admin/webhook/sync` | Creates or updates the La Bolsa webhook to match active enrolled rooms (`{ webhookUrl?, hookName?, test? }`). |
 
 ## Setup
@@ -65,7 +64,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
    BOLSA_PAT=lb_pat_...                              # La Bolsa PAT (game:read/write, rooms:write, hooks:write)
    FIREWORKS_API_KEY=fw_...                          # model provider key
    WEBHOOK_SECRET=whsec_$(openssl rand -base64 24)   # Standard Webhooks signing secret
-   ADMIN_TOKEN=$(openssl rand -hex 24)               # protects /admin/*, /status, /poll, /trigger
+   ADMIN_TOKEN=$(openssl rand -hex 24)               # protects /admin/*
    ```
    Copy `.dev.vars.example` to `.dev.vars` for local development. Never commit secrets.
 3. Run locally:
@@ -82,7 +81,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
    wrangler secret put ADMIN_TOKEN
    npm run deploy
    ```
-   Adjust `MODEL_ID`, `MODEL_PROVIDER`, `THINKING_LEVEL`, `AGENT_HARNESS`, `SKILL_TAG`, or `HOOK_NAME` in `wrangler.toml` if needed (and optionally set `WEBHOOK_URL` so the Control Plane auto-syncs the webhook when tables are joined/attached/detached).
+   Adjust `MODEL_ID`, `MODEL_PROVIDER`, `THINKING_LEVEL`, `AGENT_HARNESS`, `SKILL_TAG`, `HOOK_NAME`, or `POLL_INTERVAL_MS` in `wrangler.toml` if needed (and optionally set `WEBHOOK_URL` so the Control Plane auto-syncs the webhook when tables are joined/attached/detached).
 5. Point the Control Plane at your deployed webhook URL once:
    ```bash
    curl -X POST https://stonksclanker.<your-subdomain>.workers.dev/admin/webhook/sync \
@@ -90,7 +89,6 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
      -H 'content-type: application/json' \
      -d '{"webhookUrl":"https://stonksclanker.<your-subdomain>.workers.dev/webhook"}'
    ```
-   *(Or register manually with `scripts/register-hook.mjs`.)*
 6. Enroll tables:
    ```bash
    # Attach to a table you joined on the website:

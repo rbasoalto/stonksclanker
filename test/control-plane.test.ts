@@ -300,7 +300,7 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
     expect(h.tableRequests).toHaveLength(0);
   });
 
-  it("filters cron /poll items strictly to active enrolled rooms and skips MCP when none active", async () => {
+  it("filters /admin/poll items strictly to active enrolled rooms and skips MCP when none active", async () => {
     const h = createHarness();
     h.setPollItems([
       { roomId: "room-a", kind: "your_turn", revision: 10 },
@@ -309,7 +309,7 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
     ]);
 
     // No active rooms -> skips poll_action_items completely
-    const rEmpty = await h.router.handle(new Request("https://do/poll", { method: "POST" }));
+    const rEmpty = await h.router.handle(new Request("https://do/admin/poll", { method: "POST" }));
     expect(await rEmpty.json()).toMatchObject({ ok: true, activeRooms: 0, action: "none" });
     expect(h.mcpCalls).toHaveLength(0);
 
@@ -317,7 +317,7 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
     h.store.upsertRoom("room-a", { status: "active" });
     h.store.upsertRoom("room-paused", { status: "paused" });
 
-    const rPoll = await h.router.handle(new Request("https://do/poll", { method: "POST" }));
+    const rPoll = await h.router.handle(new Request("https://do/admin/poll", { method: "POST" }));
     const data = (await rPoll.json()) as Record<string, unknown>;
     expect(data).toMatchObject({
       ok: true,

@@ -30,10 +30,6 @@ depends = ["sync-skills", "typecheck", "test"]
 description = "Deploy the Worker to Cloudflare"
 run = "npm run deploy"
 
-[tasks.hook]
-description = "Register/update the La Bolsa turn webhook (requires BOLSA_PAT, WEBHOOK_URL, WEBHOOK_SECRET)"
-run = "node scripts/register-hook.mjs"
-
 [tasks.sync-hook]
 description = "Sync La Bolsa webhook roomIds from Control Plane enrolled rooms (requires ADMIN_TOKEN, WORKER_URL, optional WEBHOOK_URL)"
 run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/admin/webhook/sync\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d \"{\\\"webhookUrl\\\":\\\"${WEBHOOK_URL:-}\\\"}\""
@@ -67,8 +63,8 @@ description = "Resume clanker on a paused table (requires ADMIN_TOKEN, WORKER_UR
 run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/admin/rooms/${ROOM_ID}/resume\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d '{}'"
 
 [tasks.trigger]
-description = "Manually trigger active tables or ROOM_ID (requires ADMIN_TOKEN and WORKER_URL)"
-run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/trigger\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d \"${ROOM_ID:+{\\\"roomId\\\":\\\"$ROOM_ID\\\"}}${ROOM_ID:-{}}\""
+description = "Manually trigger a table turn check (requires ADMIN_TOKEN, WORKER_URL, ROOM_ID)"
+run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/admin/rooms/${ROOM_ID}/trigger\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d '{}'"
 
 [tasks.poll]
 description = "Run control-plane action poll across active enrolled rooms (requires ADMIN_TOKEN and WORKER_URL)"
