@@ -7,7 +7,10 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
 
 ## Architecture
 
-- **Worker (`src/index.ts`)**
+- **Worker (`src/index.ts`) + Static Admin UI (`public/`)**
+  - `GET /` — serves the static admin web UI via Cloudflare Workers Assets (`public/index.html`,
+    `public/styles.css`, `public/app.js`). Prompts once for `ADMIN_TOKEN` (stored in `localStorage`)
+    and manages tables, public lobbies, webhook sync, per-table overrides, and transcripts.
   - `GET /health` — unauthenticated health check.
   - `POST /webhook` — verifies Standard Webhooks HMAC-SHA256 (`webhook-id`, `webhook-timestamp`,
     `webhook-signature`), parses `{ protocolVersion, event }`, and forwards to `BolsaControlPlane`.
@@ -24,7 +27,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
   - Best-effort syncs the La Bolsa webhook's `roomIds` / `enabled` state whenever enrollment changes
     (once `WEBHOOK_URL` is set via env or `POST /admin/webhook/sync`).
   - Exposes the admin API to browse public lobbies, join & ready up, attach to tables you joined on
-    the website, pause/resume, detach/abandon, inspect per-table status/spend, and override models per table.
+    the website, pause/resume, detach/abandon, inspect per-table status/spend/transcript, and override models per table.
 - **Per-Table DO (`src/table-player.ts`) — `TablePlayer` (1 DO per `roomId`)**
   - Persists an isolated `pi-durable` conversation in DO SQLite (`openDurableObjectSqliteStorage`)
     strictly scoped to one match — no cross-room context bleed, clean 68-card counting, independent
@@ -46,6 +49,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
 | `POST /admin/rooms/:roomId/resume` | Resumes a paused table and syncs the webhook. |
 | `DELETE /admin/rooms/:roomId` | Detaches/abandons clanker management for the table: removes enrollment, aborts any running turn, clears its async pre-queue (`clearPrequeue: false` to keep), and syncs the webhook. *(La Bolsa MCP has no `leave_room` tool; detaching hands the seat back to you.)* |
 | `GET /admin/rooms/:roomId/status` | Full `TablePlayer` DO status (agent config, wake state, live run, inbox count, token usage). |
+| `GET /admin/rooms/:roomId/transcript?limit=30` | Recent summarized durable transcript entries (reasoning, tool calls, outputs) for that table. |
 | `POST /admin/rooms/:roomId/config` | Updates per-table `modelProvider`, `modelId`, `thinkingLevel`, `skillTag`, or `notes`. |
 | `POST /admin/rooms/:roomId/trigger` | Manually triggers a turn check/play on that table (`{ prompt? }`). |
 | `POST /admin/rooms/:roomId/reset` | Resets that table's durable conversation context (`{ handoff? }`). |

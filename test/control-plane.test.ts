@@ -117,6 +117,13 @@ function createHarness(envOverrides: Partial<Env> = {}) {
       if (url.pathname === "/status") {
         return Response.json({ ok: true, roomId, inboxCount: 0, mcpConnected: true });
       }
+      if (url.pathname === "/transcript") {
+        return Response.json({
+          ok: true,
+          roomId,
+          entries: [{ id: "1", kind: "pi.assistant", role: "assistant", text: "Simulated turn" }],
+        });
+      }
       if (url.pathname === "/abort") {
         return Response.json({ ok: true, roomId, action: "aborted" });
       }
@@ -452,5 +459,21 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
     await h.router.handleAlarm();
     expect(h.mcpCalls).toHaveLength(0);
     expect(h.getAlarm()).toBeNull();
+  });
+
+  it("forwards GET /admin/rooms/:roomId/transcript with limit to the TablePlayer DO", async () => {
+    const h = createHarness();
+    const res = await h.router.handle(
+      new Request("https://do/admin/rooms/room-a/transcript?limit=15", { method: "GET" }),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      roomId: "room-a",
+      entries: [{ id: "1", role: "assistant", text: "Simulated turn" }],
+    });
+    expect(h.tableRequests).toContainEqual(
+      expect.objectContaining({ roomId: "room-a", method: "GET", path: "/transcript" }),
+    );
   });
 });
