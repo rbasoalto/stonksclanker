@@ -1,0 +1,893 @@
+const STORAGE_TOKEN_KEY = "stonksclanker.adminToken";
+const STORAGE_BASE_URL_KEY = "stonksclanker.baseUrl";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const state = {
+  token: localStorage.getItem(STORAGE_TOKEN_KEY) || "",
+  baseUrl: (localStorage.getItem(STORAGE_BASE_URL_KEY) || "").replace(/\/+$/, ""),
+  status: null,
+  rooms: null,
+  publicLobbies: null,
+  activeTab: "tables",
+  tableFilter: "all",
+  inspectorRoomId: null,
+  inspectorTab: "overview",
+  inspectorStatus: null,
+  inspectorTranscript: null,
+  countdownTimer: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function esc(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function toast(message, isError = false) {
+  const rack = $("toast-rack");
+  const el = document.createElement("div");
+  el.className = `toast${isError ? " is-error" : ""}`;
+  el.textContent = message;
+  rack.appendChild(el);
+  setTimeout(() => {
+    el.remove();
+  }, 3600);
+}
+
+function formatMoney(raw) {
+  if (raw === null || raw === undefined || raw === "") return "—";
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return String(raw);
+  return `$${num.toLocaleString("en-US")}`;
+}
+
+function formatRelative(ms) {
+  if (!ms) return "—";
+  const diffSec = Math.round((ms - Date.now()) / 1000);
+  const abs = Math.abs(diffSec);
+  if (abs < 60) return diffSec >= 0 ? `in ${abs}s` : `${abs}s ago`;
+  const mins = Math.floor(abs / 60);
+  const secs = abs % 60;
+  if (mins < 60) return diffSec >= 0 ? `in ${mins}m ${secs}s` : `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  return diffSec >= 0 ? `in ${hours}h ${mins % 60}m` : `${hours}h ago`;
+}
+
+function formatClock(ms) {
+  if (!ms) return "—";
+  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function shortId(id) {
+  if (!id || id.length <= 13) return id || "";
+  return `${id.slice(0, 8)}…${id.slice(-4)}`;
+}
+
+async function api(path, options = {}) {
+  const url = `${state.baseUrl}${path}`;
+  const headers = {
+    Authorization: `Bearer ${state.token}`,
+    ...(options.body !== undefined ? { "content-type": "application/json" } : {}),
+    ...(options.headers || {}),
+  };
+  const res = await fetch(url, {
+    method: options.method || "GET",
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({ error: res.statusText }));
+  if (res.status === 401) {
+    signOut("Session expired or invalid ADMIN_TOKEN.");
+    throw new Error("Unauthorized");
+  }
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+function showAuth(errorMessage = "") {
+  $("auth-screen").hidden = false;
+  $("app-shell").hidden = true;
+  $("inspector-backdrop").hidden = true;
+  $("auth-base-url").value = state.baseUrl;
+  const errEl = $("auth-error");
+  if (errorMessage) {
+    errEl.textContent = errorMessage;
+    errEl.hidden = false;
+  } else {
+    errEl.hidden = true;
+  }
+}
+
+function showApp() {
+  $("auth-screen").hidden = true;
+  $("app-shell").hidden = false;
+}
+
+function signOut(message = "") {
+  state.token = "";
+  localStorage.removeItem(STORAGE_TOKEN_KEY);
+  stopCountdown();
+  showAuth(message);
+}
+
+function startCountdown() {
+  stopCountdown();
+  state.countdownTimer = setInterval(renderPollMetric, 1000);
+}
+
+function stopCountdown() {
+  if (state.countdownTimer) {
+    clearInterval(state.countdownTimer);
+    state.countdownTimer = null;
+  }
+}
+
+function renderPollMetric() {
+  const polling = state.status?.polling;
+  const valEl = $("metric-poll");
+  const subEl = $("metric-poll-sub");
+  if (!polling) {
+    valEl.textContent = "—";
+    subEl.textContent = "Loading…";
+    return;
+  }
+  const intervalSec = Math.round((polling.intervalMs || 120000) / 1000);
+  if (!polling.nextPollAt) {
+    valEl.textContent = "Idle";
+    valEl.style.color = "var(--ink-secondary)";
+    subEl.textContent = "Alarm disarmed (0 active)";
+    return;
+  }
+  valEl.style.color = "var(--emerald)";
+  const remaining = Math.max(0, Math.ceil((polling.nextPollAt - Date.now()) / 1000));
+  const mins = Math.floor(remaining / 60);
+  const secs = remaining % 60;
+  valEl.textContent = remaining === 0 ? "Due now" : `${mins}:${String(secs).padStart(2, "0")}`;
+  subEl.textContent = `Every ${intervalSec}s · ${formatClock(polling.nextPollAt)}`;
+}
+
+function renderMetrics() {
+  const s = state.status;
+  if (!s) return;
+  $("metric-active").textContent = String(s.counts?.active ?? 0);
+  $("metric-total-sub").textContent = `${s.counts?.total ?? 0} total enrolled`;
+  $("metric-paused").textContent = String(s.counts?.paused ?? 0);
+  $("metric-completed").textContent = String(s.counts?.completed ?? 0);
+
+  renderPollMetric();
+
+  const wh = s.webhook || {};
+  const whEl = $("metric-webhook");
+  const whSub = $("metric-webhook-sub");
+  if (wh.lastSyncError) {
+    whEl.textContent = "Error";
+    whEl.style.color = "var(--crimson)";
+    whSub.textContent = wh.lastSyncError;
+  } else if (wh.hookId) {
+    const activeCount = s.counts?.active ?? 0;
+    whEl.textContent = activeCount > 0 ? "Armed" : "Standby";
+    whEl.style.color = activeCount > 0 ? "var(--emerald)" : "var(--ink-secondary)";
+    whSub.textContent = wh.lastSyncedAt ? `Synced ${formatRelative(wh.lastSyncedAt)}` : wh.hookId;
+  } else {
+    whEl.textContent = "Unset";
+    whEl.style.color = "var(--amber)";
+    whSub.textContent = "Click Sync Webhook";
+  }
+}
+
+function getMergedTables() {
+  const seated = state.rooms?.seated || [];
+  const enrolled = state.rooms?.enrolled || [];
+  const activeTables = state.status?.activeTables || [];
+  const tableStatusById = new Map(activeTables.map((t) => [t.roomId, t.table]));
+  const seen = new Set();
+  const rows = [];
+
+  for (const room of seated) {
+    seen.add(room.roomId);
+    rows.push({
+      roomId: room.roomId,
+      name: room.name || shortId(room.roomId),
+      shortCode: room.shortCode || "",
+      deepLinkUrl: room.deepLinkUrl || "",
+      gameStatus: room.status || "unknown",
+      mode: room.mode || "",
+      agentPolicy: room.agentPolicy || "",
+      playerCount: room.playerCount,
+      isYourTurn: Boolean(room.isYourTurn),
+      mustSettleCrashes: Boolean(room.mustSettleCrashes),
+      yourNetWorth: room.yourNetWorth,
+      rank: room.rank,
+      options: room.options || {},
+      enrollment: room.enrollment || null,
+      liveTable: tableStatusById.get(room.roomId) || null,
+    });
+  }
+
+  for (const enr of enrolled) {
+    if (seen.has(enr.roomId)) continue;
+    rows.push({
+      roomId: enr.roomId,
+      name: enr.notes || shortId(enr.roomId),
+      shortCode: "",
+      deepLinkUrl: "",
+      gameStatus: enr.status === "completed" ? "finished" : "unknown",
+      mode: "",
+      agentPolicy: "",
+      playerCount: null,
+      isYourTurn: false,
+      mustSettleCrashes: false,
+      yourNetWorth: null,
+      rank: null,
+      options: {},
+      enrollment: enr,
+      liveTable: tableStatusById.get(enr.roomId) || null,
+    });
+  }
+
+  // Sort: active clanker first, then paused, then playing human, then completed/finished
+  const weight = (r) => {
+    if (r.enrollment?.status === "active") return 0;
+    if (r.enrollment?.status === "paused") return 1;
+    if (r.gameStatus !== "finished" && r.enrollment?.status !== "completed") return 2;
+    return 3;
+  };
+  rows.sort((a, b) => weight(a) - weight(b));
+  return rows;
+}
+
+function renderTables() {
+  const container = $("tables-content");
+  const rows = getMergedTables();
+  const filtered = rows.filter((r) => {
+    if (state.tableFilter === "enrolled") return Boolean(r.enrollment && r.enrollment.status !== "completed");
+    if (state.tableFilter === "human") return !r.enrollment && r.gameStatus !== "finished";
+    if (state.tableFilter === "finished") return r.gameStatus === "finished" || r.enrollment?.status === "completed";
+    return true;
+  });
+
+  $("tables-summary").textContent = `${filtered.length} of ${rows.length} tables`;
+
+  if (state.rooms?.seatedError) {
+    toast(`list_my_rooms error: ${state.rooms.seatedError}`, true);
+  }
+
+  if (filtered.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <strong>No tables match this filter</strong>
+        <span>Join a lobby in the "Join a Lobby" tab, or join on La Bolsa and click Refresh.</span>
+      </div>`;
+    return;
+  }
+
+  const trs = filtered
+    .map((r) => {
+      const enr = r.enrollment;
+      let statusBadge = `<span class="badge badge-neutral">Human</span>`;
+      if (enr?.status === "active") {
+        const running = Boolean(r.liveTable?.live?.run);
+        statusBadge = `<span class="badge badge-active"><span class="dot"></span>${running ? "Playing" : "Active"}</span>`;
+      } else if (enr?.status === "paused") {
+        statusBadge = `<span class="badge badge-paused">Paused</span>`;
+      } else if (enr?.status === "completed") {
+        statusBadge = `<span class="badge badge-neutral">Completed</span>`;
+      }
+
+      const urgency = r.mustSettleCrashes
+        ? `<span class="badge badge-error">Crash Settlement</span>`
+        : r.isYourTurn
+          ? `<span class="badge badge-warn">Your Turn</span>`
+          : "";
+
+      const variants = [];
+      if (r.mode) variants.push(r.mode);
+      if (r.options?.splits === false) variants.push("no-splits");
+      if (r.options?.purchaseLimit === true) variants.push("10-sh cap");
+      if (r.playerCount) variants.push(`${r.playerCount}p`);
+
+      const titleHtml = r.deepLinkUrl
+        ? `<a class="room-name" href="${esc(r.deepLinkUrl)}" target="_blank" rel="noopener">${esc(r.name)}</a>`
+        : `<span class="room-name">${esc(r.name)}</span>`;
+
+      const modelLine = enr?.overrides?.modelId || enr?.overrides?.thinkingLevel
+        ? `<span class="mono muted" style="font-size:11px">${esc(enr.overrides.thinkingLevel || "default")} · ${esc(enr.overrides.modelId ? enr.overrides.modelId.split("/").pop() : "default")}</span>`
+        : "";
+
+      const actions = [];
+      if (!enr) {
+        if (r.gameStatus !== "finished") {
+          actions.push(`<button class="btn btn-sm btn-emerald" data-action="open-attach" data-room="${esc(r.roomId)}" data-name="${esc(r.name)}">Attach</button>`);
+        }
+      } else {
+        actions.push(`<button class="btn btn-sm" data-action="inspect" data-room="${esc(r.roomId)}">Inspect</button>`);
+        if (enr.status === "active") {
+          actions.push(`<button class="btn btn-sm" data-action="trigger" data-room="${esc(r.roomId)}">Trigger</button>`);
+          actions.push(`<button class="btn btn-sm" data-action="pause" data-room="${esc(r.roomId)}">Pause</button>`);
+        } else if (enr.status === "paused") {
+          actions.push(`<button class="btn btn-sm btn-emerald" data-action="resume" data-room="${esc(r.roomId)}">Resume</button>`);
+        }
+        actions.push(`<button class="btn btn-sm btn-danger" data-action="detach" data-room="${esc(r.roomId)}" data-name="${esc(r.name)}">${enr.status === "completed" ? "Remove" : "Detach"}</button>`);
+      }
+
+      return `
+        <tr>
+          <td>
+            <div class="room-title-row">
+              ${titleHtml}
+              ${r.shortCode ? `<span class="room-code">${esc(r.shortCode)}</span>` : ""}
+              ${urgency}
+            </div>
+            <div class="room-meta">
+              <button class="room-id-chip" data-copy="${esc(r.roomId)}" title="Copy room UUID">${esc(shortId(r.roomId))}</button>
+              ${variants.length ? `<span>· ${esc(variants.join(" · "))}</span>` : ""}
+              ${enr?.notes ? `<span>· ${esc(enr.notes)}</span>` : ""}
+            </div>
+          </td>
+          <td>
+            <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start">
+              ${statusBadge}
+              ${modelLine}
+            </div>
+          </td>
+          <td class="mono">${esc(r.gameStatus)}</td>
+          <td class="mono">${formatMoney(r.yourNetWorth)}${r.rank ? ` <span class="muted">(#${esc(r.rank)})</span>` : ""}</td>
+          <td>
+            <div class="row-actions">${actions.join("")}</div>
+          </td>
+        </tr>`;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <table class="ledger-table">
+      <thead>
+        <tr>
+          <th>Table</th>
+          <th>Clanker</th>
+          <th>Match</th>
+          <th>Position</th>
+          <th style="text-align:right">Actions</th>
+        </tr>
+      </thead>
+      <tbody>${trs}</tbody>
+    </table>`;
+}
+
+function renderPublicLobbies() {
+  const container = $("public-lobbies-content");
+  if (!state.publicLobbies) {
+    container.innerHTML = `<div class="empty-state"><strong>Loading public lobbies…</strong></div>`;
+    return;
+  }
+  const rooms = state.publicLobbies.rooms || state.publicLobbies.items || (Array.isArray(state.publicLobbies) ? state.publicLobbies : []);
+  if (rooms.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <strong>No public joinable lobbies found</strong>
+        <span>Try clearing your search or paste a private invite token above.</span>
+      </div>`;
+    return;
+  }
+
+  const trs = rooms
+    .map((room) => {
+      const id = room.roomId || room.id || "";
+      const opts = room.options || {};
+      const seats = room.maxPlayers ? `${room.playerCount ?? "?"}/${room.maxPlayers}` : String(room.playerCount ?? "—");
+      const requiresPass = Boolean(room.hasPasscode || room.requiresPasscode || room.passcodeRequired);
+      return `
+        <tr>
+          <td>
+            <div class="room-title-row">
+              <span class="room-name">${esc(room.name || shortId(id))}</span>
+              ${room.shortCode ? `<span class="room-code">${esc(room.shortCode)}</span>` : ""}
+              ${requiresPass ? `<span class="badge badge-warn">Passcode</span>` : ""}
+            </div>
+            <div class="room-meta">
+              <button class="room-id-chip" data-copy="${esc(id)}" title="Copy room UUID">${esc(shortId(id))}</button>
+              ${room.agentPolicy ? `<span>· ${esc(room.agentPolicy)}</span>` : ""}
+            </div>
+          </td>
+          <td class="mono">${esc(room.mode || "—")}</td>
+          <td class="mono">${esc(seats)}</td>
+          <td class="mono">${opts.splits === false ? "no-splits" : "splits"}${opts.purchaseLimit ? " · 10-cap" : ""}</td>
+          <td>
+            <div class="row-actions">
+              <button class="btn btn-sm btn-primary" data-action="join-public" data-room="${esc(id)}" data-passcode="${requiresPass ? "1" : "0"}">Join &amp; Ready</button>
+            </div>
+          </td>
+        </tr>`;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <table class="ledger-table">
+      <thead>
+        <tr>
+          <th>Lobby</th>
+          <th>Mode</th>
+          <th>Seats</th>
+          <th>Rules</th>
+          <th style="text-align:right">Action</th>
+        </tr>
+      </thead>
+      <tbody>${trs}</tbody>
+    </table>`;
+}
+
+async function loadAll() {
+  const [status, rooms] = await Promise.all([api("/admin/status"), api("/admin/rooms")]);
+  state.status = status;
+  state.rooms = rooms;
+  renderMetrics();
+  renderTables();
+  if (state.inspectorRoomId) {
+    await refreshInspector(false);
+  }
+}
+
+async function loadPublicLobbies(q = "") {
+  const container = $("public-lobbies-content");
+  container.innerHTML = `<div class="empty-state"><strong>Loading public lobbies…</strong></div>`;
+  try {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : "";
+    const res = await api(`/admin/rooms/public${qs}`);
+    state.publicLobbies = res.data;
+    renderPublicLobbies();
+  } catch (err) {
+    container.innerHTML = `<div class="empty-state"><strong>Failed to load public lobbies</strong><span>${esc(err.message)}</span></div>`;
+    throw err;
+  }
+}
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  $("tab-tables").setAttribute("aria-selected", String(tab === "tables"));
+  $("tab-lobbies").setAttribute("aria-selected", String(tab === "lobbies"));
+  $("view-tables").hidden = tab !== "tables";
+  $("tables-filters").hidden = tab !== "tables";
+  $("view-lobbies").hidden = tab !== "lobbies";
+  if (tab === "lobbies" && !state.publicLobbies) {
+    loadPublicLobbies().catch((err) => toast(err.message, true));
+  }
+}
+
+// Inspector Drawer
+async function openInspector(roomId) {
+  state.inspectorRoomId = roomId;
+  state.inspectorTab = "overview";
+  state.inspectorStatus = null;
+  state.inspectorTranscript = null;
+  $("inspector-backdrop").hidden = false;
+  switchInspectorTab("overview");
+  await refreshInspector(true);
+}
+
+function closeInspector() {
+  state.inspectorRoomId = null;
+  $("inspector-backdrop").hidden = true;
+}
+
+function switchInspectorTab(tab) {
+  state.inspectorTab = tab;
+  $("dtab-overview").setAttribute("aria-selected", String(tab === "overview"));
+  $("dtab-transcript").setAttribute("aria-selected", String(tab === "transcript"));
+  $("inspector-overview").hidden = tab !== "overview";
+  $("inspector-transcript").hidden = tab !== "transcript";
+  if (tab === "transcript" && !state.inspectorTranscript && state.inspectorRoomId) {
+    loadTranscript(state.inspectorRoomId).catch((err) => toast(err.message, true));
+  }
+}
+
+async function refreshInspector(populateForm) {
+  const roomId = state.inspectorRoomId;
+  if (!roomId) return;
+  const data = await api(`/admin/rooms/${encodeURIComponent(roomId)}/status`);
+  state.inspectorStatus = data;
+
+  const seated = (state.rooms?.seated || []).find((r) => r.roomId === roomId);
+  $("inspector-title").textContent = seated?.name || data.enrolled?.notes || shortId(roomId);
+  $("inspector-subtitle").textContent = roomId;
+
+  const enr = data.enrolled;
+  const tbl = data.table || {};
+  const usage = tbl.usage || {};
+  const totalCost = usage.totalCost ?? usage.cost?.total;
+
+  const actions = [];
+  if (enr?.status === "active") {
+    actions.push(`<button class="btn btn-sm btn-primary" data-iaction="trigger">Trigger Turn</button>`);
+    actions.push(`<button class="btn btn-sm" data-iaction="pause">Pause</button>`);
+  } else if (enr?.status === "paused") {
+    actions.push(`<button class="btn btn-sm btn-emerald" data-iaction="resume">Resume</button>`);
+  }
+  actions.push(`<button class="btn btn-sm" data-iaction="abort">Abort Run</button>`);
+  actions.push(`<button class="btn btn-sm" data-iaction="reset">Reset Context</button>`);
+  actions.push(`<button class="btn btn-sm btn-danger" data-iaction="detach">Detach</button>`);
+  $("inspector-actions").innerHTML = actions.join("");
+
+  const kvs = [
+    ["Enrollment", enr ? enr.status : "unenrolled"],
+    ["MCP Session", tbl.mcpConnected ? "Connected" : "Lazy / Disconnected"],
+    ["Active Model", tbl.agent?.model ? `${tbl.agent.model.provider}/${tbl.agent.model.modelId}` : "—"],
+    ["Thinking / Skill", `${tbl.agent?.thinkingLevel ?? "—"} · ${tbl.agent?.skillTag ?? "—"}`],
+    ["Run State", tbl.live?.run ? `Running (turn ${tbl.live.run.turns ?? 0})` : tbl.live?.runFailure ? `Failed: ${tbl.live.runFailure.reason}` : "Idle"],
+    ["Inbox Queue", String(tbl.inboxCount ?? 0)],
+    ["Last Event", enr?.lastEventKind ? `${enr.lastEventKind} (${formatRelative(enr.lastEventAt)})` : "None yet"],
+    ["Usage / Cost", totalCost !== undefined ? `$${Number(totalCost).toFixed(4)}` : usage.input !== undefined ? `${usage.input} in / ${usage.output ?? 0} out` : "—"],
+  ];
+
+  $("inspector-kv").innerHTML = kvs
+    .map(
+      ([k, v]) => `
+        <div class="kv-item">
+          <dt>${esc(k)}</dt>
+          <dd class="mono">${esc(v)}</dd>
+        </div>`,
+    )
+    .join("");
+
+  if (populateForm && enr) {
+    $("cfg-provider").value = enr.overrides?.modelProvider || "";
+    $("cfg-model").value = enr.overrides?.modelId || "";
+    $("cfg-thinking").value = enr.overrides?.thinkingLevel || "";
+    $("cfg-skill").value = enr.overrides?.skillTag || "";
+    $("cfg-notes").value = enr.notes || "";
+  }
+}
+
+async function loadTranscript(roomId) {
+  const list = $("transcript-entries");
+  list.innerHTML = `<div class="empty-state"><strong>Loading transcript…</strong></div>`;
+  let data;
+  try {
+    data = await api(`/admin/rooms/${encodeURIComponent(roomId)}/transcript?limit=40`);
+  } catch (err) {
+    list.innerHTML = `<div class="empty-state"><strong>Failed to load transcript</strong><span>${esc(err.message)}</span></div>`;
+    throw err;
+  }
+  state.inspectorTranscript = data;
+  const entries = data.entries || [];
+  if (entries.length === 0) {
+    list.innerHTML = `<div class="empty-state"><strong>No transcript entries yet</strong><span>Trigger a turn or wait for a webhook to see the clanker's reasoning.</span></div>`;
+    return;
+  }
+
+  list.innerHTML = entries
+    .map((e) => {
+      const label = e.toolName ? `tool:${e.toolName}` : e.role || e.kind;
+      const toolCallsHtml = (e.toolCalls || [])
+        .map((tc) => `<div class="tool-call-chip">${esc(tc.name)}(${esc(JSON.stringify(tc.arguments))})</div>`)
+        .join("");
+      return `
+        <article class="entry-item${e.isError ? " is-error" : ""}">
+          <div class="entry-head">
+            <strong>${esc(label)}</strong>
+            <span>${e.timestamp ? esc(formatClock(e.timestamp)) : esc(e.kind)}</span>
+          </div>
+          ${e.thinking ? `<div class="entry-thinking">${esc(e.thinking)}</div>` : ""}
+          ${e.text ? `<p class="entry-text">${esc(e.text)}</p>` : ""}
+          ${toolCallsHtml ? `<div class="entry-tools">${toolCallsHtml}</div>` : ""}
+        </article>`;
+    })
+    .join("");
+}
+
+// Event bindings
+$("auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const token = $("auth-token").value.trim();
+  const baseUrl = $("auth-base-url").value.trim().replace(/\/+$/, "");
+  if (!token) return;
+  const btn = $("auth-submit");
+  btn.disabled = true;
+  $("auth-error").hidden = true;
+  state.token = token;
+  state.baseUrl = baseUrl;
+  try {
+    await loadAll();
+    localStorage.setItem(STORAGE_TOKEN_KEY, token);
+    localStorage.setItem(STORAGE_BASE_URL_KEY, baseUrl);
+    showApp();
+    startCountdown();
+  } catch (err) {
+    state.token = "";
+    showAuth(err.message || "Failed to connect");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btn-sign-out").addEventListener("click", () => signOut());
+
+$("btn-refresh").addEventListener("click", async () => {
+  try {
+    await loadAll();
+    if (state.activeTab === "lobbies") {
+      await loadPublicLobbies($("public-search-input").value.trim());
+    }
+    toast("Refreshed");
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$("btn-poll-now").addEventListener("click", async () => {
+  try {
+    const res = await api("/admin/poll", { method: "POST" });
+    toast(res.matchedItems ? `Dispatched ${res.matchedItems} action item(s)` : "Poll complete — nothing pending");
+    await loadAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+// Webhook sync modal
+$("btn-webhook-modal").addEventListener("click", () => {
+  const saved = state.status?.webhook || {};
+  const defaultUrl = saved.webhookUrl || `${state.baseUrl || window.location.origin}/webhook`;
+  $("wh-url").value = defaultUrl;
+  $("wh-name").value = saved.hookName || "";
+  $("wh-test").checked = false;
+  $("webhook-modal").showModal();
+});
+
+$("btn-close-webhook-modal").addEventListener("click", () => $("webhook-modal").close());
+$("btn-cancel-webhook").addEventListener("click", () => $("webhook-modal").close());
+
+$("webhook-sync-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const webhookUrl = $("wh-url").value.trim();
+  const hookName = $("wh-name").value.trim();
+  const test = $("wh-test").checked;
+  try {
+    const res = await api("/admin/webhook/sync", {
+      method: "POST",
+      body: {
+        ...(webhookUrl ? { webhookUrl } : {}),
+        ...(hookName ? { hookName } : {}),
+        test,
+      },
+    });
+    $("webhook-modal").close();
+    toast(res.enabled ? `Webhook synced (${res.roomIds?.length ?? "all"} active room(s))` : "Webhook synced (standby — 0 active rooms)");
+    await loadAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+// Attach modal
+$("btn-close-attach-modal").addEventListener("click", () => $("attach-modal").close());
+$("btn-cancel-attach").addEventListener("click", () => $("attach-modal").close());
+
+$("attach-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const roomId = $("attach-room-id").value;
+  const thinkingLevel = $("attach-thinking").value || undefined;
+  const notes = $("attach-notes").value.trim() || undefined;
+  const ready = $("attach-ready").checked;
+  const trigger = $("attach-trigger").checked;
+  try {
+    await api(`/admin/rooms/${encodeURIComponent(roomId)}/attach`, {
+      method: "POST",
+      body: { thinkingLevel, notes, ready, trigger },
+    });
+    $("attach-modal").close();
+    toast("Clanker attached to table");
+    await loadAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+// Tabs & Filters
+$("tab-tables").addEventListener("click", () => switchTab("tables"));
+$("tab-lobbies").addEventListener("click", () => switchTab("lobbies"));
+
+$("tables-filters").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-filter]");
+  if (!btn) return;
+  state.tableFilter = btn.dataset.filter;
+  for (const el of $("tables-filters").querySelectorAll(".filter-pill")) {
+    el.classList.toggle("is-active", el === btn);
+  }
+  renderTables();
+});
+
+// Direct Join Form
+$("join-direct-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const raw = $("join-token-or-id").value.trim();
+  const passcode = $("join-passcode").value.trim() || undefined;
+  const thinkingLevel = $("join-thinking").value || undefined;
+  if (!raw) return;
+  const body = UUID_RE.test(raw)
+    ? { roomId: raw, passcode, thinkingLevel, ready: true }
+    : { invitation: raw, passcode, thinkingLevel, ready: true };
+  try {
+    const res = await api("/admin/rooms/join", { method: "POST", body });
+    $("join-token-or-id").value = "";
+    $("join-passcode").value = "";
+    toast(`Joined & enrolled ${shortId(res.roomId)}`);
+    await loadAll();
+    switchTab("tables");
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$("public-search-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await loadPublicLobbies($("public-search-input").value.trim());
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+// Delegated table & copy actions
+document.addEventListener("click", async (e) => {
+  const copyBtn = e.target.closest("[data-copy]");
+  if (copyBtn) {
+    try {
+      await navigator.clipboard.writeText(copyBtn.dataset.copy);
+      toast("Copied room UUID");
+    } catch {
+      toast(copyBtn.dataset.copy);
+    }
+    return;
+  }
+
+  const actionBtn = e.target.closest("[data-action]");
+  if (!actionBtn) return;
+  const action = actionBtn.dataset.action;
+  const roomId = actionBtn.dataset.room;
+  const roomName = actionBtn.dataset.name || shortId(roomId);
+
+  try {
+    if (action === "open-attach") {
+      $("attach-room-id").value = roomId;
+      $("attach-room-label").textContent = `${roomName} (${roomId})`;
+      $("attach-thinking").value = "";
+      $("attach-notes").value = "";
+      $("attach-ready").checked = false;
+      $("attach-trigger").checked = true;
+      $("attach-modal").showModal();
+      return;
+    }
+    if (action === "inspect") {
+      await openInspector(roomId);
+      return;
+    }
+    if (action === "trigger") {
+      await api(`/admin/rooms/${encodeURIComponent(roomId)}/trigger`, { method: "POST", body: {} });
+      toast(`Triggered ${roomName}`);
+    } else if (action === "pause") {
+      await api(`/admin/rooms/${encodeURIComponent(roomId)}/pause`, { method: "POST", body: {} });
+      toast(`Paused ${roomName}`);
+      await loadAll();
+    } else if (action === "resume") {
+      await api(`/admin/rooms/${encodeURIComponent(roomId)}/resume`, { method: "POST", body: {} });
+      toast(`Resumed ${roomName}`);
+      await loadAll();
+    } else if (action === "detach") {
+      if (!confirm(`Detach clanker from "${roomName}"? This aborts any active run and clears its async pre-queue.`)) return;
+      await api(`/admin/rooms/${encodeURIComponent(roomId)}`, { method: "DELETE", body: {} });
+      if (state.inspectorRoomId === roomId) closeInspector();
+      toast(`Detached ${roomName}`);
+      await loadAll();
+    } else if (action === "join-public") {
+      let passcode;
+      if (actionBtn.dataset.passcode === "1") {
+        passcode = prompt("Enter lobby passcode:");
+        if (!passcode) return;
+      }
+      const res = await api("/admin/rooms/join", {
+        method: "POST",
+        body: { roomId, passcode, ready: true },
+      });
+      toast(`Joined & enrolled ${shortId(res.roomId)}`);
+      await loadAll();
+      switchTab("tables");
+    }
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+// Inspector controls
+$("btn-close-inspector").addEventListener("click", closeInspector);
+$("inspector-backdrop").addEventListener("click", (e) => {
+  if (e.target === $("inspector-backdrop")) closeInspector();
+});
+$("dtab-overview").addEventListener("click", () => switchInspectorTab("overview"));
+$("dtab-transcript").addEventListener("click", () => switchInspectorTab("transcript"));
+$("btn-refresh-transcript").addEventListener("click", () => {
+  if (state.inspectorRoomId) {
+    loadTranscript(state.inspectorRoomId).catch((err) => toast(err.message, true));
+  }
+});
+
+$("inspector-actions").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-iaction]");
+  if (!btn || !state.inspectorRoomId) return;
+  const roomId = state.inspectorRoomId;
+  const act = btn.dataset.iaction;
+  try {
+    if (act === "trigger") {
+      await api(`/admin/rooms/${encodeURIComponent(roomId)}/trigger`, { method: "POST", body: {} });
+      toast("Triggered turn check");
+    } else if (act === "pause") {
+      await api(`/admin/rooms/${encodeURIComponent(roomId)}/pause`, { method: "POST", body: {} });
+      toast("Table paused");
+    } else if (act === "resume") {
+      await api(`/admin/rooms/${encodeURIComponent(roomId)}/resume`, { method: "POST", body: {} });
+      toast("Table resumed");
+    } else if (act === "abort") {
+      await api(`/admin/rooms/${encodeURIComponent(roomId)}/abort`, { method: "POST" });
+      toast("Aborted active run");
+    } else if (act === "reset") {
+      const handoff = prompt("Optional handoff note for fresh context (leave blank for clean reset):");
+      if (handoff === null) return;
+      await api(`/admin/rooms/${encodeURIComponent(roomId)}/reset`, {
+        method: "POST",
+        body: handoff ? { handoff } : {},
+      });
+      toast("Reset table context");
+      state.inspectorTranscript = null;
+    } else if (act === "detach") {
+      if (!confirm("Detach clanker from this table? Aborts any running turn and clears pre-queue.")) return;
+      await api(`/admin/rooms/${encodeURIComponent(roomId)}`, { method: "DELETE", body: {} });
+      closeInspector();
+      toast("Table detached");
+    }
+    await loadAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$("inspector-config-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!state.inspectorRoomId) return;
+  const body = {
+    modelProvider: $("cfg-provider").value.trim() || null,
+    modelId: $("cfg-model").value.trim() || null,
+    thinkingLevel: $("cfg-thinking").value || null,
+    skillTag: $("cfg-skill").value.trim() || null,
+    notes: $("cfg-notes").value.trim() || null,
+  };
+  try {
+    await api(`/admin/rooms/${encodeURIComponent(state.inspectorRoomId)}/config`, {
+      method: "POST",
+      body,
+    });
+    toast("Saved per-table overrides");
+    await loadAll();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.inspectorRoomId) closeInspector();
+});
+
+// Boot
+if (state.token) {
+  showApp();
+  loadAll()
+    .then(() => startCountdown())
+    .catch((err) => showAuth(err.message || "Could not connect with saved token"));
+} else {
+  showAuth();
+}

@@ -774,6 +774,14 @@ export class ControlPlaneRouter {
         return Response.json({ ok: status < 400, roomId, enrolled, table: data }, { status });
       }
 
+      // GET /admin/rooms/:roomId/transcript
+      if (action === "transcript" && request.method === "GET") {
+        const limit = url.searchParams.get("limit");
+        const qs = limit ? `?limit=${encodeURIComponent(limit)}` : "";
+        const { status, data } = await this.#tableJson(roomId, `/transcript${qs}`, { method: "GET" });
+        return Response.json(data, { status });
+      }
+
       // POST /admin/rooms/:roomId/trigger
       if (action === "trigger" && request.method === "POST") {
         const enrolled = this.#deps.store.getRoom(roomId);

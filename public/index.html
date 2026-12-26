@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>stonksclanker — La Bolsa Control Plane</title>
+    <meta name="description" content="Admin desk for managing autonomous La Bolsa tables, per-room Durable Object players, webhooks, and transcripts." />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2316181a'/%3E%3Cpath d='M7 22l6-7 4 4 8-9' fill='none' stroke='%23e7f4ed' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <!-- Auth Gate -->
+    <section id="auth-screen" class="auth-screen" aria-label="Sign in">
+      <div class="auth-card">
+        <h1 class="auth-brand">stonksclanker</h1>
+        <p class="auth-subtitle">Control plane for your La Bolsa autonomous table players.</p>
+        <form id="auth-form">
+          <div class="field">
+            <label for="auth-token">Admin Token</label>
+            <input
+              id="auth-token"
+              class="input mono"
+              type="password"
+              autocomplete="current-password"
+              placeholder="Bearer ADMIN_TOKEN"
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="auth-base-url">Worker URL <span class="muted">(leave blank for this origin)</span></label>
+            <input
+              id="auth-base-url"
+              class="input mono"
+              type="url"
+              placeholder="https://stonksclanker.your-subdomain.workers.dev"
+            />
+          </div>
+          <button id="auth-submit" class="btn btn-primary" type="submit" style="width: 100%">Connect to Control Plane</button>
+          <p id="auth-error" class="form-error" hidden></p>
+        </form>
+      </div>
+    </section>
+
+    <!-- Main Admin Shell -->
+    <div id="app-shell" class="app-shell" hidden>
+      <header class="masthead">
+        <div class="masthead-left">
+          <h1>stonksclanker</h1>
+          <span class="masthead-tag">La Bolsa Control Plane</span>
+        </div>
+        <div class="masthead-actions">
+          <button id="btn-refresh" class="btn" type="button">Refresh</button>
+          <button id="btn-poll-now" class="btn" type="button">Poll Now</button>
+          <button id="btn-webhook-modal" class="btn" type="button">Sync Webhook</button>
+          <button id="btn-sign-out" class="btn btn-ghost" type="button">Sign out</button>
+        </div>
+      </header>
+
+      <!-- Live Metrics Strip -->
+      <section class="ledger-strip" aria-label="Control plane metrics">
+        <div class="ledger-cell">
+          <div class="ledger-label">Active Tables</div>
+          <div id="metric-active" class="ledger-value">—</div>
+          <div id="metric-total-sub" class="ledger-sub">0 enrolled</div>
+        </div>
+        <div class="ledger-cell">
+          <div class="ledger-label">Paused</div>
+          <div id="metric-paused" class="ledger-value">—</div>
+          <div class="ledger-sub">Manual control</div>
+        </div>
+        <div class="ledger-cell">
+          <div class="ledger-label">Completed</div>
+          <div id="metric-completed" class="ledger-value">—</div>
+          <div class="ledger-sub">Auto-retired</div>
+        </div>
+        <div class="ledger-cell">
+          <div class="ledger-label">Fallback Poll Alarm</div>
+          <div id="metric-poll" class="ledger-value">—</div>
+          <div id="metric-poll-sub" class="ledger-sub">Disarmed when idle</div>
+        </div>
+        <div class="ledger-cell">
+          <div class="ledger-label">Webhook</div>
+          <div id="metric-webhook" class="ledger-value">—</div>
+          <div id="metric-webhook-sub" class="ledger-sub">Not synced</div>
+        </div>
+      </section>
+
+      <!-- Primary Navigation Tabs -->
+      <nav class="tabs-bar" aria-label="Views">
+        <div class="tabs" role="tablist">
+          <button id="tab-tables" class="tab-btn" role="tab" aria-selected="true" aria-controls="view-tables" type="button">
+            My Tables
+          </button>
+          <button id="tab-lobbies" class="tab-btn" role="tab" aria-selected="false" aria-controls="view-lobbies" type="button">
+            Join a Lobby
+          </button>
+        </div>
+        <div id="tables-filters" class="filter-pills" role="group" aria-label="Filter tables">
+          <button class="filter-pill is-active" data-filter="all" type="button">All</button>
+          <button class="filter-pill" data-filter="enrolled" type="button">Clanker</button>
+          <button class="filter-pill" data-filter="human" type="button">Human</button>
+          <button class="filter-pill" data-filter="finished" type="button">Finished</button>
+        </div>
+      </nav>
+
+      <main>
+        <!-- View 1: My Seated & Enrolled Tables -->
+        <section id="view-tables" class="panel" role="tabpanel" aria-labelledby="tab-tables">
+          <div class="panel-bar">
+            <h2 class="panel-title">Seated &amp; Enrolled Tables</h2>
+            <span id="tables-summary" class="mono muted" style="font-size: 12px"></span>
+          </div>
+          <div id="tables-content" class="table-wrap"></div>
+        </section>
+
+        <!-- View 2: Join a Lobby -->
+        <section id="view-lobbies" class="stack-lg" role="tabpanel" aria-labelledby="tab-lobbies" hidden>
+          <div class="panel">
+            <div class="panel-bar">
+              <h2 class="panel-title">Join by Invite Token or Room UUID</h2>
+            </div>
+            <div class="panel-body">
+              <form id="join-direct-form" class="inline-form">
+                <div class="field" style="flex: 2 1 260px">
+                  <label for="join-token-or-id">Invitation Token or Room UUID</label>
+                  <input id="join-token-or-id" class="input mono" type="text" placeholder="Paste invite token or room UUID" required />
+                </div>
+                <div class="field" style="flex: 1 1 130px">
+                  <label for="join-passcode">Passcode <span class="muted">(optional)</span></label>
+                  <input id="join-passcode" class="input mono" type="text" placeholder="Optional" />
+                </div>
+                <div class="field" style="flex: 0 1 130px">
+                  <label for="join-thinking">Thinking</label>
+                  <select id="join-thinking" class="select">
+                    <option value="">Default</option>
+                    <option value="off">off</option>
+                    <option value="low">low</option>
+                    <option value="high">high</option>
+                    <option value="max">max</option>
+                  </select>
+                </div>
+                <button class="btn btn-primary" type="submit">Join &amp; Ready</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-bar">
+              <h2 class="panel-title">Public Lobbies</h2>
+              <form id="public-search-form" class="inline-form" style="flex: 0 1 auto">
+                <input id="public-search-input" class="input" type="search" placeholder="Search lobbies…" style="width: 220px" />
+                <button class="btn btn-sm" type="submit">Search</button>
+              </form>
+            </div>
+            <div id="public-lobbies-content" class="table-wrap"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Table Inspector Drawer -->
+    <div id="inspector-backdrop" class="drawer-backdrop" hidden>
+      <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="inspector-title">
+        <div class="drawer-header">
+          <div>
+            <h2 id="inspector-title">Table Inspector</h2>
+            <div id="inspector-subtitle" class="mono muted" style="font-size: 11.5px; margin-top: 2px"></div>
+          </div>
+          <button id="btn-close-inspector" class="btn btn-sm" type="button" aria-label="Close inspector">Close</button>
+        </div>
+
+        <div class="drawer-tabs" role="tablist">
+          <button id="dtab-overview" class="tab-btn" role="tab" aria-selected="true" type="button">Status &amp; Config</button>
+          <button id="dtab-transcript" class="tab-btn" role="tab" aria-selected="false" type="button">Transcript</button>
+        </div>
+
+        <div class="drawer-body">
+          <div id="inspector-overview">
+            <div id="inspector-actions" class="drawer-actions"></div>
+            <dl id="inspector-kv" class="kv-grid"></dl>
+
+            <h3 class="section-heading">Per-Table Overrides</h3>
+            <form id="inspector-config-form">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="cfg-provider">Model Provider</label>
+                  <input id="cfg-provider" class="input mono" type="text" placeholder="inherit (fireworks)" />
+                </div>
+                <div class="field">
+                  <label for="cfg-thinking">Thinking Level</label>
+                  <select id="cfg-thinking" class="select">
+                    <option value="">inherit default</option>
+                    <option value="off">off</option>
+                    <option value="low">low</option>
+                    <option value="high">high</option>
+                    <option value="max">max</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="cfg-model">Model ID</label>
+                <input id="cfg-model" class="input mono" type="text" placeholder="inherit default model" />
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="cfg-skill">Skill Tag</label>
+                  <input id="cfg-skill" class="input mono" type="text" placeholder="inherit default skillTag" />
+                </div>
+                <div class="field">
+                  <label for="cfg-notes">Notes</label>
+                  <input id="cfg-notes" class="input" type="text" placeholder="Optional label" />
+                </div>
+              </div>
+              <button class="btn btn-primary" type="submit">Save Overrides</button>
+            </form>
+          </div>
+
+          <div id="inspector-transcript" hidden>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px">
+              <span class="muted" style="font-size: 12.5px">Most recent durable conversation entries</span>
+              <button id="btn-refresh-transcript" class="btn btn-sm" type="button">Refresh</button>
+            </div>
+            <div id="transcript-entries" class="transcript-list"></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Webhook Sync Modal -->
+    <dialog id="webhook-modal" class="modal">
+      <div class="modal-header">
+        <h3>Sync La Bolsa Webhook</h3>
+        <button id="btn-close-webhook-modal" class="btn btn-sm" type="button">Close</button>
+      </div>
+      <form id="webhook-sync-form">
+        <div class="modal-body">
+          <div class="field">
+            <label for="wh-url">Webhook URL</label>
+            <input id="wh-url" class="input mono" type="url" placeholder="https://stonksclanker.your-subdomain.workers.dev/webhook" />
+          </div>
+          <div class="field">
+            <label for="wh-name">Hook Name <span class="muted">(optional)</span></label>
+            <input id="wh-name" class="input" type="text" placeholder="stonksclanker pi-durable" />
+          </div>
+          <label class="checkbox-row">
+            <input id="wh-test" type="checkbox" />
+            <span>Send a live test event after syncing</span>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-cancel-webhook" class="btn" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Sync Now</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Attach Options Modal -->
+    <dialog id="attach-modal" class="modal">
+      <div class="modal-header">
+        <h3>Attach Clanker to Table</h3>
+        <button id="btn-close-attach-modal" class="btn btn-sm" type="button">Close</button>
+      </div>
+      <form id="attach-form">
+        <div class="modal-body">
+          <p id="attach-room-label" class="muted" style="margin: 0 0 14px; font-size: 13px"></p>
+          <input id="attach-room-id" type="hidden" />
+          <div class="form-grid">
+            <div class="field">
+              <label for="attach-thinking">Thinking Level</label>
+              <select id="attach-thinking" class="select">
+                <option value="">inherit default</option>
+                <option value="off">off</option>
+                <option value="low">low</option>
+                <option value="high">high</option>
+                <option value="max">max</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="attach-notes">Notes</label>
+              <input id="attach-notes" class="input" type="text" placeholder="Optional label" />
+            </div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px">
+            <label class="checkbox-row">
+              <input id="attach-ready" type="checkbox" />
+              <span>Ready up automatically if still in lobby</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="attach-trigger" type="checkbox" checked />
+              <span>Trigger immediate turn check after attaching</span>
+            </label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-cancel-attach" class="btn" type="button">Cancel</button>
+          <button class="btn btn-emerald" type="submit">Attach Clanker</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast-rack" class="toast-rack" aria-live="polite"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

@@ -501,6 +501,83 @@ export class TablePlayer implements DurableObject {
       }
     }
 
+    if (url.pathname === "/transcript" && request.method === "GET") {
+      try {
+        const limitParam = Number(url.searchParams.get("limit") ?? "30");
+        const limit = Number.isInteger(limitParam) && limitParam >= 1 ? Math.min(limitParam, 100) : 30;
+        const page = await this.#root.entries({ order: "descending" }, limit, undefined, BACKGROUND_CONTEXT);
+        const entries = page.items
+          .slice()
+          .reverse()
+          .map((entry) => summarizeEntry(entry));
+        return Response.json({
+          ok: true,
+          roomId: this.#resolvedConfig.roomId ?? null,
+          conversation: this.#root.id,
+          entries,
+        });
+      } catch (error) {
+        return Response.json({ error: String(error) }, { status: 500 });
+      }
+    }
+
     return new Response("Not found", { status: 404 });
   }
+}
+
+function truncateText(text: string, max = 2000): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+function summarizeEntry(entry: {
+  id: unknown;
+  kind: string;
+  model?: readonly unknown[];
+}): Record<string, unknown> {
+  const messages = (entry.model ?? []) as Array<Record<string, unknown>>;
+  const first = messages[0];
+  if (!first) {
+    return { id: String(entry.id), kind: entry.kind };
+  }
+
+  const role = typeof first.role === "string" ? first.role : entry.kind;
+  const timestamp = typeof first.timestamp === "number" ? first.timestamp : null;
+  const content = first.content;
+
+  let text = "";
+  let thinking = "";
+  const toolCalls: Array<{ name: string; arguments: unknown }> = [];
+
+  if (typeof content === "string") {
+    text = truncateText(content);
+  } else if (Array.isArray(content)) {
+    const textParts: string[] = [];
+    const thinkParts: string[] = [];
+    for (const block of content as Array<Record<string, unknown>>) {
+      if (block.type === "text" && typeof block.text === "string") {
+        textParts.push(block.text);
+      } else if (block.type === "thinking" && typeof block.thinking === "string") {
+        thinkParts.push(block.thinking);
+      } else if (block.type === "toolCall") {
+        toolCalls.push({
+          name: typeof block.name === "string" ? block.name : "tool",
+          arguments: block.arguments ?? null,
+        });
+      }
+    }
+    text = truncateText(textParts.join("\n"));
+    thinking = truncateText(thinkParts.join("\n"), 1200);
+  }
+
+  return {
+    id: String(entry.id),
+    kind: entry.kind,
+    role,
+    timestamp,
+    ...(typeof first.toolName === "string" ? { toolName: first.toolName } : {}),
+    ...(typeof first.isError === "boolean" ? { isError: first.isError } : {}),
+    ...(text ? { text } : {}),
+    ...(thinking ? { thinking } : {}),
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
+  };
 }
