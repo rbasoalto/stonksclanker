@@ -42,29 +42,40 @@ const textOf = (result) =>
   (result.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
 
 try {
-  const existing = JSON.parse(textOf(await client.callTool("list_hooks", {}))).hooks ?? [];
-  const match = existing.find((h) => h.name === name && h.url === webhookUrl);
-  const args = {
-    name,
-    provider: "standard",
-    url: webhookUrl,
-    secret: webhookSecret,
-    events,
-    roomIds: rooms.length > 0 ? rooms : null,
-    enabled: true,
-    includePrivateHand: false,
-  };
-  const saved = match
-    ? await client.callTool("update_hook", { hookId: match.hookId, ...args })
-    : await client.callTool("subscribe_turn_hook", args);
-  console.log(textOf(saved));
-  if (saved.isError) process.exitCode = 1;
-  else {
-    const hookId = match?.hookId ?? JSON.parse(textOf(saved)).hook?.hookId;
-    if (hookId) {
-      const receipt = await client.callTool("test_hook", { hookId });
-      console.log(textOf(receipt));
-      if (receipt.isError) process.exitCode = 1;
+  const listResult = await client.callTool("list_hooks", {});
+  const listText = textOf(listResult);
+  if (listResult.isError) {
+    console.error("list_hooks failed:", listText);
+    process.exitCode = 1;
+  } else {
+    const existing = JSON.parse(listText).hooks ?? [];
+    const match =
+      existing.find((h) => h.name === name && h.url === webhookUrl) ??
+      existing.find((h) => h.url === webhookUrl) ??
+      existing.find((h) => h.name === name);
+    const args = {
+      name,
+      provider: "standard",
+      url: webhookUrl,
+      secret: webhookSecret,
+      events,
+      roomIds: rooms.length > 0 ? rooms : null,
+      enabled: true,
+      includePrivateHand: false,
+    };
+    const saved = match
+      ? await client.callTool("update_hook", { hookId: match.hookId, ...args })
+      : await client.callTool("subscribe_turn_hook", args);
+    const savedText = textOf(saved);
+    console.log(savedText);
+    if (saved.isError) process.exitCode = 1;
+    else {
+      const hookId = match?.hookId ?? JSON.parse(savedText).hook?.hookId;
+      if (hookId) {
+        const receipt = await client.callTool("test_hook", { hookId });
+        console.log(textOf(receipt));
+        if (receipt.isError) process.exitCode = 1;
+      }
     }
   }
 } finally {

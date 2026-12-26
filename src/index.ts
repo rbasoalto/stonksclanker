@@ -39,7 +39,7 @@ export default {
       }
       const parsed = parseWebhookEvent(body);
       if (!parsed) return json({ error: "invalid webhook payload" }, { status: 400 });
-      const headers = new Headers();
+      const headers = new Headers({ "content-type": "application/json" });
       const webhookId = request.headers.get("webhook-id");
       if (webhookId) headers.set("x-webhook-delivery-id", webhookId);
       return stub.fetch(
@@ -51,7 +51,15 @@ export default {
       );
     }
 
-    if ((url.pathname === "/trigger" || url.pathname === "/status") || (url.pathname === "/poll" && request.method === "POST")) {
+    const isAdminPost =
+      request.method === "POST" &&
+      (url.pathname === "/trigger" ||
+        url.pathname === "/poll" ||
+        url.pathname === "/reset" ||
+        url.pathname === "/abort");
+    const isAdminGet = request.method === "GET" && url.pathname === "/status";
+
+    if (isAdminPost || isAdminGet) {
       if (!env.ADMIN_TOKEN) return json({ error: "ADMIN_TOKEN is not configured" }, { status: 503 });
       const auth = request.headers.get("authorization") ?? "";
       const expected = `Bearer ${env.ADMIN_TOKEN}`;
@@ -60,7 +68,7 @@ export default {
       return stub.fetch(
         new Request(`https://do${url.pathname}`, {
           method: request.method,
-          headers: { "content-type": "application/json" },
+          headers: request.method === "POST" ? { "content-type": "application/json" } : undefined,
           body,
         }),
       );
@@ -72,6 +80,9 @@ export default {
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
     const id = env.BOLSA_PLAYER.idFromName("player");
     const stub = env.BOLSA_PLAYER.get(id);
-    await stub.fetch(new Request("https://do/poll", { method: "POST" }));
+    const res = await stub.fetch(new Request("https://do/poll", { method: "POST" }));
+    if (!res.ok) {
+      console.error("scheduled poll failed", res.status, await res.text().catch(() => ""));
+    }
   },
 } satisfies ExportedHandler<Env>;

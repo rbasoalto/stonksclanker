@@ -19,5 +19,6 @@ crons = ["*/2 * * * *"]
 BOLSA_MCP_URL = "https://bolsa.robot-agachado.com/api/mcp"
 MODEL_PROVIDER = "fireworks"
 MODEL_ID = "accounts/fireworks/models/deepseek-v4p1-flash-1214"
+THINKING_LEVEL = "low"
 AGENT_HARNESS = "pi-durable"
 SKILL_TAG = "stonksclanker-v1"

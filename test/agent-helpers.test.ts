@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+import { eventPrompt, parseThinkingLevel, pollFingerprint, shouldWakeForWebhook } from "../src/agent.js";
+import { runtimeSection } from "../src/prompt.js";
+import type { LaBolsaWebhookEvent } from "../src/webhook.js";
+
+function makeEvent(kind: string): LaBolsaWebhookEvent {
+  return {
+    protocolVersion: 1,
+    event: {
+      seq: 12,
+      eventId: "evt_12",
+      roomId: "room_1",
+      atMs: 1_700_000_000_000,
+      kind,
+      actorPlayerId: null,
+      actorName: null,
+      automated: false,
+      summary: `Event ${kind}`,
+      payload: {},
+    },
+  };
+}
+
+describe("prompt and agent helpers", () => {
+  it("keeps runtimeSection deterministic across calls for prompt caching", () => {
+    const a = runtimeSection({ model: "m", harness: "pi-durable", skillTag: "v1" });
+    const b = runtimeSection({ model: "m", harness: "pi-durable", skillTag: "v1" });
+    expect(a).toBe(b);
+    expect(a).not.toContain("Current time:");
+  });
+
+  it("parses thinking levels with safe default", () => {
+    expect(parseThinkingLevel(undefined)).toBe("low");
+    expect(parseThinkingLevel("invalid")).toBe("low");
+    expect(parseThinkingLevel("high")).toBe("high");
+    expect(parseThinkingLevel("off")).toBe("off");
+  });
+
+  it("filters non-actionable informational webhooks", () => {
+    expect(shouldWakeForWebhook(makeEvent("your_turn"))).toBe(true);
+    expect(shouldWakeForWebhook(makeEvent("settlement_required"))).toBe(true);
+    expect(shouldWakeForWebhook(makeEvent("match_started"))).toBe(true);
+    expect(shouldWakeForWebhook(makeEvent("match_completed"))).toBe(false);
+    expect(shouldWakeForWebhook(makeEvent("lobby_all_ready"))).toBe(false);
+    expect(shouldWakeForWebhook(makeEvent("room_closed"))).toBe(false);
+    expect(shouldWakeForWebhook(makeEvent("chat_message"))).toBe(false);
+  });
+
+  it("computes order-independent poll fingerprints", () => {
+    const a = pollFingerprint([
+      { roomId: "r2", kind: "your_turn", revision: 7 },
+      { roomId: "r1", kind: "settlement_required", revision: 3 },
+    ]);
+    const b = pollFingerprint([
+      { roomId: "r1", kind: "settlement_required", revision: 3 },
+      { roomId: "r2", kind: "your_turn", revision: 7 },
+    ]);
+    const c = pollFingerprint([
+      { roomId: "r1", kind: "settlement_required", revision: 4 },
+      { roomId: "r2", kind: "your_turn", revision: 7 },
+    ]);
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+  });
+
+  it("includes receivedAt in user eventPrompt and guides crash settlement specifically", () => {
+    const prompt = eventPrompt(makeEvent("settlement_required"), "2026-12-26T11:00:00.000Z");
+    expect(prompt).toContain("receivedAt=2026-12-26T11:00:00.000Z");
+    expect(prompt).toContain("settle-crashes");
+  });
+});

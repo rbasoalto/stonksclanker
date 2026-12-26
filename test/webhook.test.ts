@@ -36,23 +36,54 @@ describe("Standard Webhooks verification", () => {
     await expect(verifyStandardWebhook(body, headers, "whsec_" + btoa("wrong"), 1700000010)).resolves.toBe(false);
   });
 
-  it("parses the La Bolsa envelope", () => {
-    const parsed = parseWebhookEvent({
-      protocolVersion: 1,
-      event: {
-        seq: 4,
-        eventId: "evt",
-        roomId: "room",
-        atMs: 1,
-        kind: "your_turn",
-        actorPlayerId: null,
-        actorName: null,
-        automated: false,
-        summary: "Your turn",
-        payload: {},
-      },
+  it("rejects signatures missing the v1, prefix and malformed signing secrets", async () => {
+    const body = '{"event":{"roomId":"r","kind":"your_turn","eventId":"e","seq":1}}';
+    const ts = "1700000000";
+    const sig = await sign(secret, "msg_1", ts, body);
+    const bareSig = sig.slice(3);
+    const missingPrefixHeaders = new Headers({
+      "webhook-id": "msg_1",
+      "webhook-timestamp": ts,
+      "webhook-signature": bareSig,
     });
+    await expect(verifyStandardWebhook(body, missingPrefixHeaders, secret, 1700000010)).resolves.toBe(false);
+
+    const multiSigHeaders = new Headers({
+      "webhook-id": "msg_1",
+      "webhook-timestamp": ts,
+      "webhook-signature": `v2,invalid ${sig}`,
+    });
+    await expect(verifyStandardWebhook(body, multiSigHeaders, secret, 1700000010)).resolves.toBe(true);
+
+    const validHeaders = new Headers({
+      "webhook-id": "msg_1",
+      "webhook-timestamp": ts,
+      "webhook-signature": sig,
+    });
+    await expect(verifyStandardWebhook(body, validHeaders, "whsec_***not-base64***", 1700000010)).resolves.toBe(false);
+  });
+
+  it("parses the La Bolsa envelope and normalizes flat payloads", () => {
+    const event = {
+      seq: 4,
+      eventId: "evt",
+      roomId: "room",
+      atMs: 1,
+      kind: "your_turn",
+      actorPlayerId: null,
+      actorName: null,
+      automated: false,
+      summary: "Your turn",
+      payload: {},
+    };
+    const parsed = parseWebhookEvent({ protocolVersion: 1, event });
     expect(parsed?.event.roomId).toBe("room");
+
+    const flatParsed = parseWebhookEvent(event);
+    expect(flatParsed?.event.roomId).toBe("room");
+    expect(flatParsed?.event.eventId).toBe("evt");
+
+    expect(parseWebhookEvent({ event: { nope: true } })).toBeUndefined();
     expect(parseWebhookEvent({ nope: true })).toBeUndefined();
   });
 });
