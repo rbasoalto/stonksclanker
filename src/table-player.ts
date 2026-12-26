@@ -346,17 +346,10 @@ export class TablePlayer implements DurableObject {
     const url = new URL(request.url);
 
     if (url.pathname === "/webhook" && request.method === "POST") {
-      const raw = (await request.json().catch(() => undefined)) as
+      const envelope = (await request.json().catch(() => undefined)) as
         | { payload?: unknown; deliveryId?: string; config?: TableConfigOverrides }
-        | unknown;
-      const isEnvelope =
-        raw !== null &&
-        typeof raw === "object" &&
-        "payload" in (raw as Record<string, unknown>);
-      const envelope = isEnvelope
-        ? (raw as { payload?: unknown; deliveryId?: string; config?: TableConfigOverrides })
-        : undefined;
-      const parsed = parseWebhookEvent(envelope ? envelope.payload : raw);
+        | undefined;
+      const parsed = parseWebhookEvent(envelope?.payload);
       if (!parsed) return Response.json({ error: "invalid webhook payload" }, { status: 400 });
 
       await this.#applyMetaUpdate(parsed.event.roomId, envelope?.config);
@@ -367,7 +360,6 @@ export class TablePlayer implements DurableObject {
       const deliveryId =
         envelope?.deliveryId ??
         request.headers.get("x-webhook-delivery-id") ??
-        request.headers.get("webhook-id") ??
         undefined;
       const event = parsed.event;
       const requestId =

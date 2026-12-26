@@ -71,14 +71,7 @@ export default {
       );
     }
 
-    const isAdminRoute =
-      url.pathname === "/admin" ||
-      url.pathname.startsWith("/admin/") ||
-      (url.pathname === "/status" && request.method === "GET") ||
-      (url.pathname === "/poll" && request.method === "POST") ||
-      (url.pathname === "/trigger" && request.method === "POST");
-
-    if (isAdminRoute) {
+    if (url.pathname.startsWith("/admin/")) {
       const auth = isAuthorizedAdmin(request, env);
       if (!auth.ok) return auth.response;
 
