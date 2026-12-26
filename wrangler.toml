@@ -13,9 +13,6 @@ bindings = [
 tag = "v1"
 new_sqlite_classes = ["BolsaControlPlane", "TablePlayer"]
 
-[triggers]
-crons = ["*/2 * * * *"]
-
 [vars]
 BOLSA_MCP_URL = "https://bolsa.robot-agachado.com/api/mcp"
 MODEL_PROVIDER = "fireworks"
@@ -24,3 +21,4 @@ THINKING_LEVEL = "low"
 AGENT_HARNESS = "pi-durable"
 SKILL_TAG = "stonksclanker-v1"
 HOOK_NAME = "stonksclanker pi-durable"
+POLL_INTERVAL_MS = "120000"

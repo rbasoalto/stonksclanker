@@ -13,12 +13,14 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
     `webhook-signature`), parses `{ protocolVersion, event }`, and forwards to `BolsaControlPlane`.
   - `/admin/*` (plus aliases `GET /status`, `POST /poll`, `POST /trigger`) — authenticated with
     `Authorization: Bearer $ADMIN_TOKEN` and routed to `BolsaControlPlane`.
-  - Cron (`*/2 * * * *`) — triggers `BolsaControlPlane` `/poll` as a fallback if a webhook is missed.
 - **Control Plane DO (`src/control-plane.ts`) — `BolsaControlPlane` (singleton `"global"`)**
   - Persists room enrollment (`active` / `paused` / `completed`), per-table model/thinking overrides,
     and webhook sync state in DO SQLite (`src/enrollment-store.ts`).
-  - Only routes webhooks and cron `poll_action_items` results to **`active` enrolled rooms** —
+  - Only routes webhooks and fallback `poll_action_items` results to **`active` enrolled rooms** —
     unenrolled and `paused` tables are ignored so you can play other tables manually on the same account.
+  - Uses a **self-arming DO `alarm()`** (`POLL_INTERVAL_MS`, default 2 minutes) as a fallback poll
+    only while at least one room is `active`; when 0 rooms are active, the alarm is deleted so the
+    Worker has **zero idle invocations**.
   - Auto-marks rooms `completed` on `match_completed` / `room_closed` without waking the LLM.
   - Best-effort syncs the La Bolsa webhook's `roomIds` / `enabled` state whenever enrollment changes
     (once `WEBHOOK_URL` is set via env or `POST /admin/webhook/sync`).

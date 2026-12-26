@@ -1,6 +1,6 @@
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { EnrollmentStore, type EnrolledRoom, type SqlExecLike } from "./enrollment-store.js";
-import { isValidThinkingLevel, type Env, type TableConfigOverrides } from "./env.js";
+import { isValidThinkingLevel, parsePollIntervalMs, type Env, type TableConfigOverrides } from "./env.js";
 import { BolsaMcp } from "./mcp-tools.js";
 import { parseWebhookEvent } from "./webhook.js";
 
@@ -29,11 +29,18 @@ export interface TableStubLike {
   fetch(request: Request): Promise<Response>;
 }
 
+export interface AlarmController {
+  getAlarm(): Promise<number | null>;
+  setAlarm(scheduledTime: number): Promise<void>;
+  deleteAlarm(): Promise<void>;
+}
+
 export interface ControlPlaneDeps {
   env: Env;
   store: EnrollmentStore;
   mcp: McpCaller;
   getTableStub: (roomId: string) => TableStubLike;
+  alarm?: AlarmController;
   now?: () => number;
 }
 
@@ -261,6 +268,117 @@ export class ControlPlaneRouter {
     }
   }
 
+  #pollIntervalMs(): number {
+    return parsePollIntervalMs(this.#deps.env.POLL_INTERVAL_MS);
+  }
+
+  /**
+   * Reconciles the Control Plane DO alarm with active room enrollment:
+   * - 0 active rooms -> delete alarm (zero idle wakeups).
+   * - >=1 active rooms -> arm for `now + pollIntervalMs` (preserving an earlier alarm in "ensure" mode).
+   */
+  async syncAlarm(mode: "ensure" | "reschedule" = "ensure"): Promise<number | null> {
+    const alarm = this.#deps.alarm;
+    if (!alarm) return null;
+
+    const activeCount = this.#deps.store.listActiveRoomIds().length;
+    if (activeCount === 0) {
+      await alarm.deleteAlarm();
+      return null;
+    }
+
+    const desired = this.#now() + this.#pollIntervalMs();
+    if (mode === "ensure") {
+      const current = await alarm.getAlarm();
+      if (current !== null && current <= desired) {
+        return current;
+      }
+    }
+    await alarm.setAlarm(desired);
+    return desired;
+  }
+
+  async runPoll(): Promise<{ status: number; body: Record<string, unknown> }> {
+    const activeRooms = this.#deps.store.listRooms("active");
+    if (activeRooms.length === 0) {
+      return { status: 200, body: { ok: true, activeRooms: 0, action: "none" } };
+    }
+
+    const activeById = new Map(activeRooms.map((r) => [r.roomId, r]));
+    try {
+      const pollParsed = parseMcpJson<{ items?: Array<Record<string, unknown>> }>(
+        await this.#deps.mcp.call("poll_action_items", {}),
+      );
+      if (!pollParsed.ok) {
+        return { status: 502, body: { error: pollParsed.error } };
+      }
+
+      const items = pollParsed.data.items ?? [];
+      const matched = items.filter(
+        (item) => typeof item.roomId === "string" && activeById.has(item.roomId),
+      );
+      if (matched.length === 0) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            activeRooms: activeRooms.length,
+            totalItems: items.length,
+            matchedItems: 0,
+            action: "none",
+          },
+        };
+      }
+
+      const dispatches = await Promise.all(
+        matched.map(async (item) => {
+          const roomId = item.roomId as string;
+          const room = activeById.get(roomId)!;
+          try {
+            const { status, data } = await this.#tableJson(roomId, "/poll-item", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ roomId, item, config: room.overrides }),
+            });
+            return { roomId, status, result: data };
+          } catch (error) {
+            return { roomId, status: 500, error: String(error) };
+          }
+        }),
+      );
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          activeRooms: activeRooms.length,
+          totalItems: items.length,
+          matchedItems: matched.length,
+          action: "dispatched",
+          results: dispatches,
+        },
+      };
+    } catch (error) {
+      console.error("control-plane poll failed", error);
+      return { status: 500, body: { error: String(error) } };
+    }
+  }
+
+  async handleAlarm(): Promise<void> {
+    if (this.#deps.store.listActiveRoomIds().length === 0) {
+      await this.#deps.alarm?.deleteAlarm();
+      return;
+    }
+    try {
+      const result = await this.runPoll();
+      if (result.status >= 400) {
+        console.error("control-plane alarm poll failed", result.status, JSON.stringify(result.body));
+      }
+    } finally {
+      await this.syncAlarm("reschedule");
+    }
+  }
+
   async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -281,6 +399,7 @@ export class ControlPlaneRouter {
 
       if (TERMINAL_EVENTS.has(parsed.event.kind)) {
         this.#deps.store.setStatus(roomId, "completed", this.#now());
+        await this.syncAlarm("ensure");
         const webhookSync = await this.syncWebhook();
         return Response.json(
           { ok: true, action: "completed", roomId, kind: parsed.event.kind, webhookSync },
@@ -317,71 +436,18 @@ export class ControlPlaneRouter {
       );
     }
 
-    // 2. Cron & manual poll fan-out strictly to active enrolled rooms
+    // 2. Manual poll fan-out strictly to active enrolled rooms
     if ((path === "/poll" || path === "/admin/poll") && request.method === "POST") {
-      const activeRooms = this.#deps.store.listRooms("active");
-      if (activeRooms.length === 0) {
-        return Response.json({ ok: true, activeRooms: 0, action: "none" });
-      }
-
-      const activeById = new Map(activeRooms.map((r) => [r.roomId, r]));
-      try {
-        const pollParsed = parseMcpJson<{ items?: Array<Record<string, unknown>> }>(
-          await this.#deps.mcp.call("poll_action_items", {}),
-        );
-        if (!pollParsed.ok) {
-          return Response.json({ error: pollParsed.error }, { status: 502 });
-        }
-
-        const items = pollParsed.data.items ?? [];
-        const matched = items.filter(
-          (item) => typeof item.roomId === "string" && activeById.has(item.roomId),
-        );
-        if (matched.length === 0) {
-          return Response.json({
-            ok: true,
-            activeRooms: activeRooms.length,
-            totalItems: items.length,
-            matchedItems: 0,
-            action: "none",
-          });
-        }
-
-        const dispatches = await Promise.all(
-          matched.map(async (item) => {
-            const roomId = item.roomId as string;
-            const room = activeById.get(roomId)!;
-            try {
-              const { status, data } = await this.#tableJson(roomId, "/poll-item", {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ roomId, item, config: room.overrides }),
-              });
-              return { roomId, status, result: data };
-            } catch (error) {
-              return { roomId, status: 500, error: String(error) };
-            }
-          }),
-        );
-
-        return Response.json({
-          ok: true,
-          activeRooms: activeRooms.length,
-          totalItems: items.length,
-          matchedItems: matched.length,
-          action: "dispatched",
-          results: dispatches,
-        });
-      } catch (error) {
-        console.error("control-plane poll failed", error);
-        return Response.json({ error: String(error) }, { status: 500 });
-      }
+      const { status, body } = await this.runPoll();
+      const nextPollAt = await this.syncAlarm("reschedule");
+      return Response.json({ ...body, nextPollAt }, { status });
     }
 
     // 3. Control-plane overview status
     if ((path === "/status" || path === "/admin/status") && request.method === "GET") {
       const rooms = this.#deps.store.listRooms();
       const active = rooms.filter((r) => r.status === "active");
+      const nextPollAt = this.#deps.alarm ? await this.#deps.alarm.getAlarm() : null;
       const tableStatuses = await Promise.all(
         active.map(async (room) => {
           try {
@@ -399,6 +465,10 @@ export class ControlPlaneRouter {
           active: active.length,
           paused: rooms.filter((r) => r.status === "paused").length,
           completed: rooms.filter((r) => r.status === "completed").length,
+        },
+        polling: {
+          intervalMs: this.#pollIntervalMs(),
+          nextPollAt,
         },
         webhook: this.#deps.store.getWebhookSettings(),
         activeTables: tableStatuses,
@@ -515,6 +585,7 @@ export class ControlPlaneRouter {
         await this.#configureTable(enrolled).catch((err) =>
           console.error("configureTable failed after join", err),
         );
+        const nextPollAt = await this.syncAlarm("ensure");
         const webhookSync = await this.syncWebhook();
 
         return Response.json(
@@ -524,6 +595,7 @@ export class ControlPlaneRouter {
             enrolled,
             joinResult: joinRes.data,
             readyResult,
+            nextPollAt,
             webhookSync,
           },
           { status: 201 },
@@ -610,6 +682,7 @@ export class ControlPlaneRouter {
           }
         }
 
+        const nextPollAt = await this.syncAlarm("ensure");
         const webhookSync = await this.syncWebhook();
         return Response.json({
           ok: true,
@@ -617,6 +690,7 @@ export class ControlPlaneRouter {
           detached: existed,
           abort: abortResult.data,
           prequeueCleared,
+          nextPollAt,
           webhookSync,
         });
       }
@@ -643,6 +717,7 @@ export class ControlPlaneRouter {
             ? await this.#readyRoomIfInLobby(roomId)
             : { attempted: false, ok: true };
 
+        const nextPollAt = await this.syncAlarm("ensure");
         const webhookSync = await this.syncWebhook();
 
         let triggerResult: unknown;
@@ -660,6 +735,7 @@ export class ControlPlaneRouter {
           roomId,
           enrolled,
           readyResult,
+          nextPollAt,
           webhookSync,
           ...(triggerResult !== undefined ? { triggerResult } : {}),
         });
@@ -679,8 +755,9 @@ export class ControlPlaneRouter {
           }));
           abortResult = res.data;
         }
+        const nextPollAt = await this.syncAlarm("ensure");
         const webhookSync = await this.syncWebhook();
-        return Response.json({ ok: true, roomId, enrolled: updated, abort: abortResult, webhookSync });
+        return Response.json({ ok: true, roomId, enrolled: updated, abort: abortResult, nextPollAt, webhookSync });
       }
 
       // POST /admin/rooms/:roomId/resume
@@ -690,8 +767,9 @@ export class ControlPlaneRouter {
         await this.#configureTable(updated).catch((err) =>
           console.error("configureTable failed on resume", err),
         );
+        const nextPollAt = await this.syncAlarm("ensure");
         const webhookSync = await this.syncWebhook();
-        return Response.json({ ok: true, roomId, enrolled: updated, webhookSync });
+        return Response.json({ ok: true, roomId, enrolled: updated, nextPollAt, webhookSync });
       }
 
       // POST /admin/rooms/:roomId/config
@@ -786,10 +864,24 @@ export class BolsaControlPlane implements DurableObject {
         const id = env.TABLE_PLAYER.idFromName(roomId);
         return env.TABLE_PLAYER.get(id);
       },
+      alarm: {
+        getAlarm: () => ctx.storage.getAlarm(),
+        setAlarm: (scheduledTime: number) => ctx.storage.setAlarm(scheduledTime),
+        deleteAlarm: () => ctx.storage.deleteAlarm(),
+      },
+    });
+
+    // Reconcile the fallback poll alarm on cold start so active rooms never get stranded.
+    void ctx.blockConcurrencyWhile(async () => {
+      await this.#router.syncAlarm("ensure");
     });
   }
 
   async fetch(request: Request): Promise<Response> {
     return this.#router.handle(request);
+  }
+
+  async alarm(): Promise<void> {
+    await this.#router.handleAlarm();
   }
 }

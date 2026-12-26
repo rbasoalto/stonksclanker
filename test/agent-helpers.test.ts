@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseThinkingLevel } from "../src/env.js";
+import { parsePollIntervalMs, parseThinkingLevel } from "../src/env.js";
 import { runtimeSection } from "../src/prompt.js";
 import { eventPrompt, pollFingerprint, shouldWakeForWebhook } from "../src/table-player.js";
 import type { LaBolsaWebhookEvent } from "../src/webhook.js";
@@ -31,11 +31,16 @@ describe("prompt and agent helpers", () => {
     expect(a).toContain("Assigned table roomId: room_42");
   });
 
-  it("parses thinking levels with safe default", () => {
+  it("parses thinking levels and poll intervals with safe defaults", () => {
     expect(parseThinkingLevel(undefined)).toBe("low");
     expect(parseThinkingLevel("invalid")).toBe("low");
     expect(parseThinkingLevel("high")).toBe("high");
     expect(parseThinkingLevel("off")).toBe("off");
+
+    expect(parsePollIntervalMs(undefined)).toBe(120_000);
+    expect(parsePollIntervalMs("5000")).toBe(120_000); // below 15s floor
+    expect(parsePollIntervalMs("not-a-number")).toBe(120_000);
+    expect(parsePollIntervalMs("60000")).toBe(60_000);
   });
 
   it("filters non-actionable informational webhooks", () => {
