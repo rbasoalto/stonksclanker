@@ -17,6 +17,8 @@ export interface Env {
   WEBHOOK_URL?: string;
   /** Optional La Bolsa webhook name used by the control plane when syncing hooks. */
   HOOK_NAME?: string;
+  /** Optional control-plane fallback poll interval in milliseconds (default 120000, min 15000). */
+  POLL_INTERVAL_MS?: string;
 }
 
 export interface TableConfigOverrides {
@@ -44,6 +46,18 @@ const VALID_THINKING_LEVELS = new Set<ModelThinkingLevel>([
   "xhigh",
   "max",
 ]);
+
+export const DEFAULT_POLL_INTERVAL_MS = 120_000;
+const MIN_POLL_INTERVAL_MS = 15_000;
+
+export function parsePollIntervalMs(value: string | undefined | null): number {
+  if (!value) return DEFAULT_POLL_INTERVAL_MS;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < MIN_POLL_INTERVAL_MS) {
+    return DEFAULT_POLL_INTERVAL_MS;
+  }
+  return Math.floor(parsed);
+}
 
 export function parseThinkingLevel(value: string | undefined | null): ModelThinkingLevel {
   if (value && VALID_THINKING_LEVELS.has(value as ModelThinkingLevel)) {

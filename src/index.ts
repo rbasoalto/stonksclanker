@@ -96,12 +96,4 @@ export default {
 
     return json({ error: "not found" }, { status: 404 });
   },
-
-  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    const stub = getControlPlaneStub(env);
-    const res = await stub.fetch(new Request("https://do/poll", { method: "POST" }));
-    if (!res.ok) {
-      console.error("scheduled poll failed", res.status, await res.text().catch(() => ""));
-    }
-  },
 } satisfies ExportedHandler<Env>;

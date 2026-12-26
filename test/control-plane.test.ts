@@ -125,11 +125,27 @@ function createHarness(envOverrides: Partial<Env> = {}) {
   });
 
   let now = 1_700_000_000_000;
+  let scheduledAlarm: number | null = null;
+  let deleteAlarmCalls = 0;
+  let setAlarmCalls = 0;
   const router = new ControlPlaneRouter({
     env: makeEnv(envOverrides),
     store,
     mcp,
     getTableStub,
+    alarm: {
+      async getAlarm() {
+        return scheduledAlarm;
+      },
+      async setAlarm(at: number) {
+        setAlarmCalls += 1;
+        scheduledAlarm = at;
+      },
+      async deleteAlarm() {
+        deleteAlarmCalls += 1;
+        scheduledAlarm = null;
+      },
+    },
     now: () => now,
   });
 
@@ -146,6 +162,9 @@ function createHarness(envOverrides: Partial<Env> = {}) {
       seatedRooms = rooms;
     },
     getHooks: () => hooks,
+    getAlarm: () => scheduledAlarm,
+    getAlarmStats: () => ({ setAlarmCalls, deleteAlarmCalls }),
+    now: () => now,
     advanceTime: (ms: number) => {
       now += ms;
     },
@@ -357,5 +376,81 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
     };
     expect(data.seated.find((r) => r.roomId === "room-a")?.enrollment?.status).toBe("active");
     expect(data.seated.find((r) => r.roomId === "room-b")?.enrollment).toBeNull();
+  });
+
+  it("arms the DO alarm only while active rooms exist and deletes it when idle", async () => {
+    const h = createHarness({ POLL_INTERVAL_MS: "60000" });
+
+    // Idle start: syncAlarm keeps alarm deleted
+    expect(await h.router.syncAlarm("ensure")).toBeNull();
+    expect(h.getAlarm()).toBeNull();
+
+    // Attaching first room arms alarm at now + 60s
+    const t0 = h.now();
+    await h.router.handle(new Request("https://do/admin/rooms/room-a/attach", { method: "POST" }));
+    expect(h.getAlarm()).toBe(t0 + 60_000);
+
+    // Status exposes polling schedule
+    const statusRes = await h.router.handle(new Request("https://do/admin/status", { method: "GET" }));
+    expect(await statusRes.json()).toMatchObject({
+      ok: true,
+      polling: { intervalMs: 60_000, nextPollAt: t0 + 60_000 },
+    });
+
+    // Attaching second room 20s later preserves the earlier alarm
+    h.advanceTime(20_000);
+    await h.router.handle(new Request("https://do/admin/rooms/room-b/attach", { method: "POST" }));
+    expect(h.getAlarm()).toBe(t0 + 60_000);
+
+    // Firing alarm polls active rooms and reschedules for now + 60s
+    h.advanceTime(40_000); // now = t0 + 60_000
+    h.setPollItems([{ roomId: "room-a", kind: "your_turn", revision: 2 }]);
+    h.tableRequests.length = 0;
+    await h.router.handleAlarm();
+    expect(h.tableRequests).toContainEqual(expect.objectContaining({ roomId: "room-a", path: "/poll-item" }));
+    expect(h.getAlarm()).toBe(h.now() + 60_000);
+
+    // Pausing one room keeps alarm armed because room-b is still active
+    await h.router.handle(new Request("https://do/admin/rooms/room-a/pause", { method: "POST" }));
+    expect(h.getAlarm()).toBe(h.now() + 60_000);
+
+    // Detaching last active room deletes the alarm -> zero idle wakeups
+    await h.router.handle(new Request("https://do/admin/rooms/room-b", { method: "DELETE" }));
+    expect(h.getAlarm()).toBeNull();
+
+    // Resuming room-a re-arms the alarm
+    h.advanceTime(5_000);
+    await h.router.handle(new Request("https://do/admin/rooms/room-a/resume", { method: "POST" }));
+    expect(h.getAlarm()).toBe(h.now() + 60_000);
+
+    // match_completed on last active room deletes the alarm again
+    await h.router.handle(
+      new Request("https://do/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          protocolVersion: 1,
+          event: {
+            seq: 99,
+            eventId: "evt_done",
+            roomId: "room-a",
+            atMs: h.now(),
+            kind: "match_completed",
+            actorPlayerId: null,
+            actorName: null,
+            automated: false,
+            summary: "Done",
+            payload: {},
+          },
+        }),
+      }),
+    );
+    expect(h.getAlarm()).toBeNull();
+
+    // Calling handleAlarm while idle makes zero MCP calls
+    h.mcpCalls.length = 0;
+    await h.router.handleAlarm();
+    expect(h.mcpCalls).toHaveLength(0);
+    expect(h.getAlarm()).toBeNull();
   });
 });
