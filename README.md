@@ -13,7 +13,8 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
   - `POST /trigger` (Bearer `ADMIN_TOKEN`) manually asks the agent to poll rooms and act.
   - `POST /poll` (Bearer `ADMIN_TOKEN`, also called by the cron every 2 minutes) is a fallback
     that checks `poll_action_items` and wakes the agent only if something needs action.
-  - `GET /status` (Bearer `ADMIN_TOKEN`) returns the harness wake state, live doc, and token usage.
+  - `GET /status` (Bearer `ADMIN_TOKEN`) returns the harness wake state, live doc, agent config, inbox count, and token usage.
+  - `POST /reset` / `POST /abort` (Bearer `ADMIN_TOKEN`) resets the durable conversation context or aborts an in-flight run.
 - **Durable Object (`src/agent.ts`) — `BolsaPlayer`**
   - Persists a full `pi-durable` harness conversation in Durable Object SQLite
     (`openDurableObjectSqliteStorage`), with alarm-based wakeups for durable sleeps/retries.
@@ -59,7 +60,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
    wrangler secret put ADMIN_TOKEN
    npm run deploy
    ```
-   Adjust `MODEL_ID`, `MODEL_PROVIDER`, `AGENT_HARNESS`, `SKILL_TAG` in `wrangler.toml` if needed.
+   Adjust `MODEL_ID`, `MODEL_PROVIDER`, `THINKING_LEVEL`, `AGENT_HARNESS`, `SKILL_TAG` in `wrangler.toml` if needed.
 5. Register the webhook against the deployed Worker (HTTPS URL required):
    ```bash
    BOLSA_PAT=... \

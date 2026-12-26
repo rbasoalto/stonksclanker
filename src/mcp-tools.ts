@@ -1,10 +1,21 @@
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import {
   McpClient,
+  McpConnectionClosedError,
+  McpHttpError,
+  McpSessionExpiredError,
+  McpTimeoutError,
   StreamableHttpTransport,
   type CallToolResult,
   type Tool as McpTool,
 } from "@earendil-works/pi-mcp";
+
+export interface McpClientLike {
+  readonly connectionState: string;
+  close(): Promise<void>;
+  listTools(): Promise<McpTool[]>;
+  callTool(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
+}
 
 export interface BolsaMcpConfig {
   url: string;
@@ -13,6 +24,8 @@ export interface BolsaMcpConfig {
   agentHarness: string;
   skillTag: string;
   allowedTools?: readonly string[];
+  /** Optional factory for tests. */
+  createClient?: () => Promise<McpClientLike>;
 }
 
 const DEFAULT_ALLOWED_TOOLS = [
@@ -33,7 +46,7 @@ const DEFAULT_ALLOWED_TOOLS = [
   "mark_player_kickable",
 ] as const;
 
-// Tools with no server-side game mutation may be replayed after a crash.
+// Tools with no server-side game mutation may be replayed after a crash or transport drop.
 const SAFE_REPLAY_TOOLS = new Set([
   "get_game_rules",
   "list_my_rooms",
@@ -53,6 +66,25 @@ const SAFE_REPLAY_TOOLS = new Set([
   "get_room_eliminated_cards",
   "declare_agent_identity",
 ]);
+
+export function isSafeReplayTool(name: string): boolean {
+  return SAFE_REPLAY_TOOLS.has(name);
+}
+
+export function isTransportOrSessionError(error: unknown): boolean {
+  if (
+    error instanceof McpSessionExpiredError ||
+    error instanceof McpConnectionClosedError ||
+    error instanceof McpTimeoutError ||
+    error instanceof TypeError
+  ) {
+    return true;
+  }
+  if (error instanceof McpHttpError) {
+    return error.status >= 500 || error.status === 404;
+  }
+  return false;
+}
 
 function resultToText(result: CallToolResult): { text: string; isError: boolean } {
   const parts: string[] = [];
@@ -79,7 +111,9 @@ function resultToText(result: CallToolResult): { text: string; isError: boolean 
 }
 
 export class BolsaMcp {
-  #client: McpClient | undefined;
+  #client: McpClientLike | undefined;
+  #connectPromise: Promise<void> | undefined;
+  #identityDeclared = false;
   #tools: McpTool[] = [];
   readonly config: BolsaMcpConfig;
 
@@ -91,13 +125,21 @@ export class BolsaMcp {
     return this.#tools;
   }
 
-  async connect(): Promise<void> {
-    if (this.#client) {
-      try {
-        await this.#client.close();
-      } catch {
-        // ignore close errors while replacing the connection
-      }
+  get identityDeclared(): boolean {
+    return this.#identityDeclared;
+  }
+
+  get runtimeIdentity(): { model: string; harness: string; skillTag: string } {
+    return {
+      model: this.config.agentModel,
+      harness: this.config.agentHarness,
+      skillTag: this.config.skillTag,
+    };
+  }
+
+  async #openClient(): Promise<McpClientLike> {
+    if (this.config.createClient) {
+      return this.config.createClient();
     }
     const client = new McpClient({
       name: "stonksclanker",
@@ -113,8 +155,38 @@ export class BolsaMcp {
       openGetStream: false,
     });
     await client.connect(transport);
-    this.#client = client;
-    this.#tools = await client.listTools();
+    return client;
+  }
+
+  async connect(staleClient?: McpClientLike): Promise<void> {
+    if (this.#connectPromise) {
+      return this.#connectPromise;
+    }
+    // If another caller already replaced the stale client with a healthy one, reuse it.
+    if (staleClient && this.#client && this.#client !== staleClient && this.#client.connectionState === "connected") {
+      return;
+    }
+    const previous = this.#client;
+    const connecting = (async () => {
+      if (previous) {
+        try {
+          await previous.close();
+        } catch {
+          // ignore close errors while replacing the connection
+        }
+      }
+      const client = await this.#openClient();
+      this.#client = client;
+      this.#tools = await client.listTools();
+    })();
+    this.#connectPromise = connecting;
+    try {
+      await connecting;
+    } finally {
+      if (this.#connectPromise === connecting) {
+        this.#connectPromise = undefined;
+      }
+    }
   }
 
   async listTools(): Promise<McpTool[]> {
@@ -127,11 +199,21 @@ export class BolsaMcp {
     if (!this.#client || this.#client.connectionState !== "connected") {
       await this.connect();
     }
+    const client = this.#client!;
     try {
-      return await this.#client!.callTool(name, args);
+      return await client.callTool(name, args);
     } catch (error) {
-      // One reconnect attempt for dropped sessions/connections.
-      await this.connect();
+      if (!isTransportOrSessionError(error)) {
+        throw error;
+      }
+      // Always refresh the dropped/expired session, but only auto-retry calls that are
+      // either replay-safe or rejected before execution due to an expired MCP session.
+      const canAutoRetry = isSafeReplayTool(name) || error instanceof McpSessionExpiredError;
+      if (!canAutoRetry) {
+        await this.connect(client).catch(() => {});
+        throw error;
+      }
+      await this.connect(client);
       try {
         return await this.#client!.callTool(name, args);
       } catch (retryError) {
@@ -141,14 +223,11 @@ export class BolsaMcp {
   }
 
   async declareIdentity(): Promise<void> {
-    const result = await this.call("declare_agent_identity", {
-      model: this.config.agentModel,
-      harness: this.config.agentHarness,
-      skillTag: this.config.skillTag,
-    });
+    const result = await this.call("declare_agent_identity", this.runtimeIdentity);
     if (result.isError) {
       throw new Error(`declare_agent_identity failed: ${resultToText(result).text}`);
     }
+    this.#identityDeclared = true;
   }
 
   async buildExtension() {
@@ -158,28 +237,40 @@ export class BolsaMcp {
 
     const registrations = selected.map((mcpTool) => {
       const inputSchema = mcpTool.inputSchema as Record<string, unknown> | undefined;
+      const properties = (inputSchema?.properties as Record<string, unknown> | undefined) ?? {};
+      const acceptsAgentIdentity = Object.hasOwn(properties, "agentIdentity");
       const parameters = {
         ...(inputSchema ?? {}),
         type: "object",
-        properties: (inputSchema?.properties as Record<string, unknown> | undefined) ?? {},
+        properties,
       };
       return defineTool({
         name: mcpTool.name,
         description: mcpTool.description ?? mcpTool.title ?? mcpTool.name,
         parameters: parameters as never,
-        replay: SAFE_REPLAY_TOOLS.has(mcpTool.name) ? "safe" : "unsafe",
+        replay: isSafeReplayTool(mcpTool.name) ? "safe" : "unsafe",
         outputLimits: {
           maxBytes: 120_000,
           maxLines: 4_000,
         },
         execute: async (args, api, context) => {
+          if (!isSafeReplayTool(mcpTool.name) && !this.#identityDeclared) {
+            try {
+              await this.declareIdentity();
+            } catch (error) {
+              console.error("declare_agent_identity retry before write failed", error);
+            }
+          }
           let effectiveArgs: Record<string, unknown> = { ...(args as Record<string, unknown>) };
           if (mcpTool.name === "declare_agent_identity") {
             effectiveArgs = {
               ...effectiveArgs,
-              model: this.config.agentModel,
-              harness: this.config.agentHarness,
-              skillTag: this.config.skillTag,
+              ...this.runtimeIdentity,
+            };
+          } else if (acceptsAgentIdentity) {
+            effectiveArgs = {
+              ...effectiveArgs,
+              agentIdentity: this.runtimeIdentity,
             };
           }
           const result = await this.call(mcpTool.name, effectiveArgs);

@@ -8,12 +8,6 @@ function base64ToBytes(value: string): Uint8Array {
   return out;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary);
-}
-
 function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -36,7 +30,12 @@ export async function verifyStandardWebhook(
   const ts = Number(timestamp);
   if (!Number.isFinite(ts) || Math.abs(nowSeconds - ts) > toleranceSeconds) return false;
 
-  const secretBytes = base64ToBytes(signingSecret.replace(/^whsec_/, ""));
+  let secretBytes: Uint8Array;
+  try {
+    secretBytes = base64ToBytes(signingSecret.replace(/^whsec_/, ""));
+  } catch {
+    return false;
+  }
   const key = await crypto.subtle.importKey(
     "raw",
     secretBytes,
@@ -45,15 +44,15 @@ export async function verifyStandardWebhook(
     ["sign"],
   );
   const signedPayload = new TextEncoder().encode(`${id}.${timestamp}.${rawBody}`);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, signedPayload));
-  const expected = base64ToBytes(bytesToBase64(mac));
+  const expected = new Uint8Array(await crypto.subtle.sign("HMAC", key, signedPayload));
 
   return signatureHeader
     .split(" ")
     .map((part) => part.trim())
     .filter(Boolean)
     .some((part) => {
-      const candidate = part.replace(/^v1,/, "");
+      if (!part.startsWith("v1,")) return false;
+      const candidate = part.slice(3);
       try {
         return timingSafeEqual(expected, base64ToBytes(candidate));
       } catch {
@@ -80,17 +79,26 @@ export interface LaBolsaWebhookEvent {
   clock?: Record<string, unknown>;
 }
 
+function isWebhookEventPayload(value: unknown): value is LaBolsaWebhookEvent["event"] {
+  if (!value || typeof value !== "object") return false;
+  const event = value as Record<string, unknown>;
+  return (
+    typeof event.roomId === "string" &&
+    typeof event.kind === "string" &&
+    typeof event.eventId === "string" &&
+    typeof event.seq === "number"
+  );
+}
+
 export function parseWebhookEvent(body: unknown): LaBolsaWebhookEvent | undefined {
   if (!body || typeof body !== "object") return undefined;
   const record = body as Record<string, unknown>;
-  const event = (record.event ?? body) as Record<string, unknown>;
-  if (
-    typeof event.roomId !== "string" ||
-    typeof event.kind !== "string" ||
-    typeof event.eventId !== "string" ||
-    typeof event.seq !== "number"
-  ) {
-    return undefined;
+  if ("event" in record) {
+    if (!isWebhookEventPayload(record.event)) return undefined;
+    return record as unknown as LaBolsaWebhookEvent;
   }
-  return record as unknown as LaBolsaWebhookEvent;
+  if (isWebhookEventPayload(record)) {
+    return { event: record };
+  }
+  return undefined;
 }
