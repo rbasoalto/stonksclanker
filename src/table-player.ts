@@ -1,5 +1,4 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fireworksProvider } from "@earendil-works/pi-ai/providers/fireworks";
 import {
@@ -14,40 +13,15 @@ import {
   type Wake,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import {
+  resolveTableConfig,
+  type Env,
+  type ResolvedTableConfig,
+  type TableConfigOverrides,
+} from "./env.js";
 import { BolsaMcp } from "./mcp-tools.js";
 import { POLICY_SECTION, runtimeSection, STRATEGY_SECTION } from "./prompt.js";
 import { parseWebhookEvent, type LaBolsaWebhookEvent } from "./webhook.js";
-
-export interface Env {
-  BOLSA_PLAYER: DurableObjectNamespace;
-  BOLSA_PAT: string;
-  FIREWORKS_API_KEY: string;
-  BOLSA_MCP_URL: string;
-  MODEL_PROVIDER: string;
-  MODEL_ID: string;
-  THINKING_LEVEL?: string;
-  AGENT_HARNESS: string;
-  SKILL_TAG: string;
-  WEBHOOK_SECRET: string;
-  ADMIN_TOKEN: string;
-}
-
-const VALID_THINKING_LEVELS = new Set<ModelThinkingLevel>([
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-]);
-
-export function parseThinkingLevel(value: string | undefined): ModelThinkingLevel {
-  if (value && VALID_THINKING_LEVELS.has(value as ModelThinkingLevel)) {
-    return value as ModelThinkingLevel;
-  }
-  return "low";
-}
 
 const ACTION_EVENTS = new Set([
   "your_turn",
@@ -111,10 +85,15 @@ export function eventPrompt(event: LaBolsaWebhookEvent, nowIso = new Date().toIS
   return `${header}\n${detail}\nInspect the room with get_room_state only if needed, then report briefly. Do not write unless it is genuinely your turn or a crash settlement is required.`;
 }
 
+interface StoredTableMeta {
+  roomId?: string;
+  overrides?: TableConfigOverrides;
+}
+
 const DEFAULT_MAX_TURNS = 35;
 const POLL_DEDUPE_WINDOW_MS = 300_000;
 
-export class BolsaPlayer implements DurableObject {
+export class TablePlayer implements DurableObject {
   private readonly ctx: DurableObjectState;
   private readonly env: Env;
   #harness!: Harness;
@@ -122,6 +101,8 @@ export class BolsaPlayer implements DurableObject {
   #mcp!: BolsaMcp;
   #registry!: Registry;
   #mcpInstalled = false;
+  #meta: StoredTableMeta = {};
+  #resolvedConfig!: ResolvedTableConfig;
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -131,22 +112,14 @@ export class BolsaPlayer implements DurableObject {
       const current = await ctx.storage.getAlarm();
       if (current === null || current > fallback) await ctx.storage.setAlarm(fallback);
 
+      this.#initMetaTable();
+      this.#meta = this.#readMeta();
+      this.#resolvedConfig = resolveTableConfig(env, this.#meta.overrides, this.#meta.roomId);
+
       const storage = await openDurableObjectSqliteStorage(ctx.storage);
       const harnessContext = BACKGROUND_CONTEXT;
 
-      const agentModel = env.MODEL_ID || "accounts/fireworks/models/deepseek-v4p1-flash-1214";
-      const agentHarness = env.AGENT_HARNESS || "pi-durable";
-      const skillTag = env.SKILL_TAG || "stonksclanker-v1";
-      const thinkingLevel = parseThinkingLevel(env.THINKING_LEVEL);
-
-      const mcp = new BolsaMcp({
-        url: env.BOLSA_MCP_URL || "https://bolsa.robot-agachado.com/api/mcp",
-        pat: env.BOLSA_PAT,
-        agentModel,
-        agentHarness,
-        skillTag,
-      });
-      this.#mcp = mcp;
+      this.#mcp = this.#createMcp(this.#resolvedConfig);
 
       const promptExtension = defineExtension({
         name: "bolsa-prompt",
@@ -155,9 +128,10 @@ export class BolsaPlayer implements DurableObject {
           section("bolsa_strategy", () => STRATEGY_SECTION),
           section("bolsa_runtime", () =>
             runtimeSection({
-              model: agentModel,
-              harness: agentHarness,
-              skillTag,
+              model: this.#resolvedConfig.modelId,
+              harness: this.#resolvedConfig.agentHarness,
+              skillTag: this.#resolvedConfig.skillTag,
+              roomId: this.#resolvedConfig.roomId,
             }),
           ),
         ],
@@ -167,11 +141,11 @@ export class BolsaPlayer implements DurableObject {
       this.#registry = registry;
       registry.install(promptExtension);
 
-      // Connect MCP eagerly, but do not fail DO initialization if La Bolsa is momentarily down.
+      // Connect MCP eagerly, but allow the DO to boot even if La Bolsa is briefly unreachable.
       try {
         await this.#ensureMcpInstalled();
       } catch (error) {
-        console.error("MCP initialization failed during DO startup; will retry on next request/alarm", error);
+        console.error("MCP initialization failed during TablePlayer startup; will retry lazily", error);
       }
 
       const models = createModels({
@@ -212,37 +186,120 @@ export class BolsaPlayer implements DurableObject {
       );
 
       this.#harness = harness;
-      const provider = env.MODEL_PROVIDER || "fireworks";
-      const desiredModel = { provider, modelId: agentModel };
       this.#root = await harness.root(harnessContext, {
         agent: {
-          model: desiredModel,
-          thinkingLevel,
+          model: { provider: this.#resolvedConfig.modelProvider, modelId: this.#resolvedConfig.modelId },
+          thinkingLevel: this.#resolvedConfig.thinkingLevel,
           maxTurns: DEFAULT_MAX_TURNS,
         },
       });
 
-      // Sync persisted agent configuration when wrangler.toml vars change across deploys.
-      const currentAgent = await this.#root.agent(harnessContext);
-      if (
-        currentAgent.model?.provider !== desiredModel.provider ||
-        currentAgent.model?.modelId !== desiredModel.modelId ||
-        currentAgent.thinkingLevel !== thinkingLevel ||
-        currentAgent.maxTurns !== DEFAULT_MAX_TURNS
-      ) {
-        await this.#root.configure(
-          {
-            model: desiredModel,
-            thinkingLevel,
-            maxTurns: DEFAULT_MAX_TURNS,
-          },
-          harnessContext,
-        );
-      }
-
+      await this.#syncAgentConfig();
       await this.#arm(this.#harness.wake());
       this.#harness.resume();
     });
+  }
+
+  #initMetaTable(): void {
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS stonksclanker_table_meta (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        room_id TEXT,
+        overrides_json TEXT
+      )
+    `);
+  }
+
+  #readMeta(): StoredTableMeta {
+    const rows = this.ctx.storage.sql
+      .exec<{ room_id: string | null; overrides_json: string | null }>(
+        "SELECT room_id, overrides_json FROM stonksclanker_table_meta WHERE id = 1",
+      )
+      .toArray();
+    const row = rows[0];
+    if (!row) return {};
+    let overrides: TableConfigOverrides | undefined;
+    if (row.overrides_json) {
+      try {
+        overrides = JSON.parse(row.overrides_json) as TableConfigOverrides;
+      } catch {
+        overrides = undefined;
+      }
+    }
+    return {
+      roomId: row.room_id ?? undefined,
+      overrides,
+    };
+  }
+
+  #writeMeta(meta: StoredTableMeta): void {
+    this.#meta = meta;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO stonksclanker_table_meta (id, room_id, overrides_json)
+       VALUES (1, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET room_id = excluded.room_id, overrides_json = excluded.overrides_json`,
+      meta.roomId ?? null,
+      meta.overrides ? JSON.stringify(meta.overrides) : null,
+    );
+  }
+
+  #createMcp(config: ResolvedTableConfig): BolsaMcp {
+    return new BolsaMcp({
+      url: this.env.BOLSA_MCP_URL || "https://bolsa.robot-agachado.com/api/mcp",
+      pat: this.env.BOLSA_PAT,
+      agentModel: config.modelId,
+      agentHarness: config.agentHarness,
+      skillTag: config.skillTag,
+    });
+  }
+
+  async #applyMetaUpdate(roomId?: string, overrides?: TableConfigOverrides): Promise<void> {
+    const nextRoomId = roomId ?? this.#meta.roomId;
+    const nextOverrides = overrides !== undefined ? overrides : this.#meta.overrides;
+    const prevKey = JSON.stringify(this.#meta);
+    const nextMeta: StoredTableMeta = { roomId: nextRoomId, overrides: nextOverrides };
+    if (JSON.stringify(nextMeta) === prevKey) return;
+
+    this.#writeMeta(nextMeta);
+    const prevConfig = this.#resolvedConfig;
+    const nextConfig = resolveTableConfig(this.env, nextOverrides, nextRoomId);
+    this.#resolvedConfig = nextConfig;
+
+    const identityChanged =
+      prevConfig.modelId !== nextConfig.modelId ||
+      prevConfig.agentHarness !== nextConfig.agentHarness ||
+      prevConfig.skillTag !== nextConfig.skillTag;
+
+    if (identityChanged) {
+      this.#mcp = this.#createMcp(nextConfig);
+      this.#mcpInstalled = false;
+    }
+
+    await this.#syncAgentConfig();
+  }
+
+  async #syncAgentConfig(): Promise<void> {
+    const desiredModel = {
+      provider: this.#resolvedConfig.modelProvider,
+      modelId: this.#resolvedConfig.modelId,
+    };
+    const desiredThinkingLevel = this.#resolvedConfig.thinkingLevel;
+    const currentAgent = await this.#root.agent(BACKGROUND_CONTEXT);
+    if (
+      currentAgent.model?.provider !== desiredModel.provider ||
+      currentAgent.model?.modelId !== desiredModel.modelId ||
+      currentAgent.thinkingLevel !== desiredThinkingLevel ||
+      currentAgent.maxTurns !== DEFAULT_MAX_TURNS
+    ) {
+      await this.#root.configure(
+        {
+          model: desiredModel,
+          thinkingLevel: desiredThinkingLevel,
+          maxTurns: DEFAULT_MAX_TURNS,
+        },
+        BACKGROUND_CONTEXT,
+      );
+    }
   }
 
   async #ensureMcpInstalled(): Promise<void> {
@@ -251,7 +308,7 @@ export class BolsaPlayer implements DurableObject {
     try {
       await this.#mcp.declareIdentity();
     } catch (error) {
-      console.error("declare_agent_identity failed during MCP init", error);
+      console.error("declare_agent_identity failed during TablePlayer MCP init", error);
     }
     const mcpExtension = await this.#mcp.buildExtension();
     this.#registry.install(mcpExtension);
@@ -269,7 +326,7 @@ export class BolsaPlayer implements DurableObject {
     try {
       await this.#ensureMcpInstalled();
     } catch (error) {
-      console.error("MCP lazy init failed during alarm", error);
+      console.error("MCP lazy init failed during TablePlayer alarm", error);
     }
     await this.#arm({ ...this.#harness.wake(), active: true });
     this.#harness.resume();
@@ -287,14 +344,28 @@ export class BolsaPlayer implements DurableObject {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+
     if (url.pathname === "/webhook" && request.method === "POST") {
-      const body = await request.json().catch(() => undefined);
-      const parsed = parseWebhookEvent(body);
+      const raw = (await request.json().catch(() => undefined)) as
+        | { payload?: unknown; deliveryId?: string; config?: TableConfigOverrides }
+        | unknown;
+      const isEnvelope =
+        raw !== null &&
+        typeof raw === "object" &&
+        "payload" in (raw as Record<string, unknown>);
+      const envelope = isEnvelope
+        ? (raw as { payload?: unknown; deliveryId?: string; config?: TableConfigOverrides })
+        : undefined;
+      const parsed = parseWebhookEvent(envelope ? envelope.payload : raw);
       if (!parsed) return Response.json({ error: "invalid webhook payload" }, { status: 400 });
+
+      await this.#applyMetaUpdate(parsed.event.roomId, envelope?.config);
+
       if (!shouldWakeForWebhook(parsed)) {
         return Response.json({ ok: true, action: "ignored", kind: parsed.event.kind }, { status: 200 });
       }
       const deliveryId =
+        envelope?.deliveryId ??
         request.headers.get("x-webhook-delivery-id") ??
         request.headers.get("webhook-id") ??
         undefined;
@@ -304,60 +375,85 @@ export class BolsaPlayer implements DurableObject {
         `webhook:${event.roomId}:${event.kind}:${event.seq}:${event.eventId}`;
       try {
         const result = await this.submit(requestId, eventPrompt(parsed));
-        return Response.json({ ok: true, ...result }, { status: 202 });
+        return Response.json({ ok: true, roomId: event.roomId, ...result }, { status: 202 });
       } catch (error) {
         console.error("webhook submit failed", error);
         return Response.json({ error: String(error) }, { status: 500 });
       }
     }
 
+    if (url.pathname === "/poll-item" && request.method === "POST") {
+      try {
+        const body = (await request.json().catch(() => ({}))) as {
+          roomId?: string;
+          item?: unknown;
+          config?: TableConfigOverrides;
+        };
+        if (!body.item) return Response.json({ error: "missing item" }, { status: 400 });
+        await this.#applyMetaUpdate(body.roomId, body.config);
+
+        const live = await this.#harness.snapshot(LiveDoc, this.#root.id, BACKGROUND_CONTEXT);
+        const inbox = await this.#harness.snapshot(InboxDoc, this.#root.id, BACKGROUND_CONTEXT);
+        if (live?.run !== undefined || (inbox?.items.length ?? 0) > 0) {
+          return Response.json({
+            ok: true,
+            roomId: this.#resolvedConfig.roomId ?? body.roomId ?? null,
+            action: "busy",
+            queued: inbox?.items.length ?? 0,
+          });
+        }
+
+        const prompt = `[Action poll fallback] receivedAt=${new Date().toISOString()} roomId=${this.#resolvedConfig.roomId ?? body.roomId ?? "unknown"} actionItem=${JSON.stringify(body.item)}\nHandle this urgent item for your assigned table now: crash settlements first, then active turns. Follow the TURN WORKFLOW (get_room_state, simulate, execute).`;
+        const bucket = Math.floor(Date.now() / POLL_DEDUPE_WINDOW_MS);
+        const requestId = `poll:${bucket}:${pollFingerprint([body.item])}`;
+        const resultSubmit = await this.submit(requestId, prompt);
+        return Response.json({
+          ok: true,
+          roomId: this.#resolvedConfig.roomId ?? body.roomId ?? null,
+          action: "submitted",
+          ...resultSubmit,
+        });
+      } catch (error) {
+        console.error("table poll-item failed", error);
+        return Response.json({ error: String(error) }, { status: 500 });
+      }
+    }
+
     if (url.pathname === "/trigger" && request.method === "POST") {
-      const body = (await request.json().catch(() => ({}))) as { prompt?: string; roomId?: string };
+      const body = (await request.json().catch(() => ({}))) as {
+        prompt?: string;
+        roomId?: string;
+        config?: TableConfigOverrides;
+      };
+      await this.#applyMetaUpdate(body.roomId, body.config);
+      const roomId = this.#resolvedConfig.roomId ?? body.roomId;
       const content =
         body.prompt ??
-        `[Manual trigger]${body.roomId ? ` Focus on room ${body.roomId}.` : ""} Call poll_action_items (and list_my_rooms if needed), then for every room needing action follow the TURN WORKFLOW: get_room_state, simulate, execute. If nothing needs action, report that in one line.`;
-      const key = `trigger:${body.roomId ?? "all"}:${crypto.randomUUID()}`;
+        `[Manual trigger]${roomId ? ` Focus strictly on room ${roomId}.` : ""} Call get_room_state${roomId ? `({ roomId: "${roomId}" })` : ""}, check if crash settlement or your turn is pending, and if so follow the TURN WORKFLOW (simulate, execute). If nothing needs action, report that in one line.`;
+      const key = `trigger:${roomId ?? "table"}:${crypto.randomUUID()}`;
       try {
         const result = await this.submit(key, content);
-        return Response.json({ ok: true, ...result }, { status: 202 });
+        return Response.json({ ok: true, roomId: roomId ?? null, ...result }, { status: 202 });
       } catch (error) {
         console.error("trigger submit failed", error);
         return Response.json({ error: String(error) }, { status: 500 });
       }
     }
 
-    if (url.pathname === "/poll" && request.method === "POST") {
+    if (url.pathname === "/configure" && request.method === "POST") {
       try {
-        const live = await this.#harness.snapshot(LiveDoc, this.#root.id, BACKGROUND_CONTEXT);
-        const inbox = await this.#harness.snapshot(InboxDoc, this.#root.id, BACKGROUND_CONTEXT);
-        if (live?.run !== undefined || (inbox?.items.length ?? 0) > 0) {
-          return Response.json({
-            ok: true,
-            action: "busy",
-            queued: inbox?.items.length ?? 0,
-          });
-        }
-        await this.#ensureMcpInstalled();
-        const result = await this.#mcp.call("poll_action_items", {});
-        const text = result.content
-          ?.filter((block): block is { type: "text"; text: string } => block.type === "text")
-          .map((block) => block.text)
-          .join("\n") ?? "";
-        let items: unknown[] = [];
-        try {
-          const parsed = JSON.parse(text) as { items?: unknown[] };
-          items = parsed.items ?? [];
-        } catch {
-          items = [];
-        }
-        if (items.length === 0) return Response.json({ ok: true, items: 0, action: "none" });
-        const prompt = `[Action poll fallback] receivedAt=${new Date().toISOString()} poll_action_items returned action items: ${JSON.stringify(items)}\nHandle each urgent item now: crash settlements first, then active turns. Follow the TURN WORKFLOW (get_room_state, simulate, execute).`;
-        const bucket = Math.floor(Date.now() / POLL_DEDUPE_WINDOW_MS);
-        const requestId = `poll:${bucket}:${pollFingerprint(items)}`;
-        const resultSubmit = await this.submit(requestId, prompt);
-        return Response.json({ ok: true, items: items.length, action: "submitted", ...resultSubmit });
+        const body = (await request.json().catch(() => ({}))) as {
+          roomId?: string;
+          config?: TableConfigOverrides;
+        };
+        await this.#applyMetaUpdate(body.roomId, body.config);
+        return Response.json({
+          ok: true,
+          roomId: this.#resolvedConfig.roomId ?? null,
+          config: this.#resolvedConfig,
+        });
       } catch (error) {
-        console.error("poll failed", error);
+        console.error("configure failed", error);
         return Response.json({ error: String(error) }, { status: 500 });
       }
     }
@@ -367,7 +463,7 @@ export class BolsaPlayer implements DurableObject {
         const body = (await request.json().catch(() => ({}))) as { handoff?: string };
         await this.#root.reset(body.handoff, BACKGROUND_CONTEXT);
         await this.#arm(this.#harness.wake());
-        return Response.json({ ok: true, action: "reset" });
+        return Response.json({ ok: true, roomId: this.#resolvedConfig.roomId ?? null, action: "reset" });
       } catch (error) {
         console.error("reset failed", error);
         return Response.json({ error: String(error) }, { status: 500 });
@@ -378,7 +474,7 @@ export class BolsaPlayer implements DurableObject {
       try {
         const result = await this.#root.abort(BACKGROUND_CONTEXT);
         await this.#arm(this.#harness.wake());
-        return Response.json({ ok: true, action: "aborted", result });
+        return Response.json({ ok: true, roomId: this.#resolvedConfig.roomId ?? null, action: "aborted", result });
       } catch (error) {
         console.error("abort failed", error);
         return Response.json({ error: String(error) }, { status: 500 });
@@ -394,11 +490,13 @@ export class BolsaPlayer implements DurableObject {
         const usage = await this.#harness.usage(BACKGROUND_CONTEXT);
         return Response.json({
           ok: true,
+          roomId: this.#resolvedConfig.roomId ?? null,
           conversation: this.#root.id,
           mcpConnected: this.#mcpInstalled,
           agent: {
             model: agent.model ?? null,
             thinkingLevel: agent.thinkingLevel,
+            skillTag: this.#resolvedConfig.skillTag,
             maxTurns: agent.maxTurns ?? null,
           },
           inboxCount: inbox?.items.length ?? 0,

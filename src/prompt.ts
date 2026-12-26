@@ -13,10 +13,15 @@ export function runtimeSection(input: {
   model: string;
   harness: string;
   skillTag: string;
+  roomId?: string;
 }): string {
+  const scopeLine = input.roomId
+    ? `Assigned table roomId: ${input.roomId}. Only inspect and act on this room; never mutate any other room.`
+    : "The player runtime owns turn webhooks; you are invoked when La Bolsa notifies your agent.";
   return `Runtime identity (use these exact values if declaring identity):
 - model: ${input.model}
 - harness: ${input.harness}
 - skillTag: ${input.skillTag}
-The player runtime owns turn webhooks; you are invoked when La Bolsa notifies your agent. If an invocation is only informational (e.g. match completed), acknowledge briefly and do not call mutating tools.`;
+${scopeLine}
+If an invocation is only informational (e.g. match completed), acknowledge briefly and do not call mutating tools.`;
 }

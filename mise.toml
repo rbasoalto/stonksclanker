@@ -34,10 +34,46 @@ run = "npm run deploy"
 description = "Register/update the La Bolsa turn webhook (requires BOLSA_PAT, WEBHOOK_URL, WEBHOOK_SECRET)"
 run = "node scripts/register-hook.mjs"
 
+[tasks.sync-hook]
+description = "Sync La Bolsa webhook roomIds from Control Plane enrolled rooms (requires ADMIN_TOKEN, WORKER_URL, optional WEBHOOK_URL)"
+run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/admin/webhook/sync\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d \"{\\\"webhookUrl\\\":\\\"${WEBHOOK_URL:-}\\\"}\""
+
+[tasks.rooms]
+description = "List enrolled and seated La Bolsa rooms (requires ADMIN_TOKEN and WORKER_URL)"
+run = "curl -fsS \"${WORKER_URL:-http://127.0.0.1:8787}/admin/rooms\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\""
+
+[tasks.public-rooms]
+description = "Browse public joinable La Bolsa lobbies (requires ADMIN_TOKEN and WORKER_URL)"
+run = "curl -fsS \"${WORKER_URL:-http://127.0.0.1:8787}/admin/rooms/public\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\""
+
+[tasks.join]
+description = "Join a La Bolsa lobby via Control Plane and enroll it (requires ADMIN_TOKEN, WORKER_URL, and ROOM_ID or INVITATION)"
+run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/admin/rooms/join\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d \"$(node -e 'console.log(JSON.stringify({...(process.env.ROOM_ID?{roomId:process.env.ROOM_ID}:{}),...(process.env.INVITATION?{invitation:process.env.INVITATION}:{}),...(process.env.PASSCODE?{passcode:process.env.PASSCODE}:{})}))')\""
+
+[tasks.attach]
+description = "Attach clanker to an already-joined table (requires ADMIN_TOKEN, WORKER_URL, ROOM_ID)"
+run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/admin/rooms/${ROOM_ID}/attach\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d '{}'"
+
+[tasks.detach]
+description = "Detach/abandon clanker from a table (requires ADMIN_TOKEN, WORKER_URL, ROOM_ID)"
+run = "curl -fsS -X DELETE \"${WORKER_URL:-http://127.0.0.1:8787}/admin/rooms/${ROOM_ID}\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d '{}'"
+
+[tasks.pause]
+description = "Pause clanker on a table (requires ADMIN_TOKEN, WORKER_URL, ROOM_ID)"
+run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/admin/rooms/${ROOM_ID}/pause\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d '{}'"
+
+[tasks.resume]
+description = "Resume clanker on a paused table (requires ADMIN_TOKEN, WORKER_URL, ROOM_ID)"
+run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/admin/rooms/${ROOM_ID}/resume\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d '{}'"
+
 [tasks.trigger]
-description = "Manually trigger an action poll via /trigger (requires ADMIN_TOKEN and WORKER_URL)"
-run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/trigger\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d '{}'"
+description = "Manually trigger active tables or ROOM_ID (requires ADMIN_TOKEN and WORKER_URL)"
+run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/trigger\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\" -H 'content-type: application/json' -d \"${ROOM_ID:+{\\\"roomId\\\":\\\"$ROOM_ID\\\"}}${ROOM_ID:-{}}\""
+
+[tasks.poll]
+description = "Run control-plane action poll across active enrolled rooms (requires ADMIN_TOKEN and WORKER_URL)"
+run = "curl -fsS -X POST \"${WORKER_URL:-http://127.0.0.1:8787}/admin/poll\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\""
 
 [tasks.status]
-description = "Show agent harness status via /status (requires ADMIN_TOKEN and WORKER_URL)"
-run = "curl -fsS \"${WORKER_URL:-http://127.0.0.1:8787}/status\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\""
+description = "Show control-plane status and active table summaries (requires ADMIN_TOKEN and WORKER_URL)"
+run = "curl -fsS \"${WORKER_URL:-http://127.0.0.1:8787}/admin/status\" -H \"Authorization: Bearer ${ADMIN_TOKEN}\""

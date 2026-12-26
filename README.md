@@ -1,34 +1,56 @@
 # stonksclanker — AI player for La Bolsa
 
-A Cloudflare Worker + Durable Object that plays **La Bolsa** autonomously using the
-[`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-works/pi-durable) agent harness,
-the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and Standard Webhooks turn notifications.
+A Cloudflare Worker + Durable Objects system that plays **La Bolsa** autonomously using a
+**Control Plane** (`BolsaControlPlane`) and **one isolated Durable Object per table** (`TablePlayer`)
+powered by [`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-works/pi-durable),
+the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and Standard Webhooks.
 
-## How it works
+## Architecture
 
 - **Worker (`src/index.ts`)**
-  - `POST /webhook` verifies the Standard Webhooks HMAC-SHA256 signature (`webhook-id`,
-    `webhook-timestamp`, `webhook-signature`), parses the `{ protocolVersion, event }` envelope,
-    and forwards it to the Durable Object.
-  - `POST /trigger` (Bearer `ADMIN_TOKEN`) manually asks the agent to poll rooms and act.
-  - `POST /poll` (Bearer `ADMIN_TOKEN`, also called by the cron every 2 minutes) is a fallback
-    that checks `poll_action_items` and wakes the agent only if something needs action.
-  - `GET /status` (Bearer `ADMIN_TOKEN`) returns the harness wake state, live doc, agent config, inbox count, and token usage.
-  - `POST /reset` / `POST /abort` (Bearer `ADMIN_TOKEN`) resets the durable conversation context or aborts an in-flight run.
-- **Durable Object (`src/agent.ts`) — `BolsaPlayer`**
-  - Persists a full `pi-durable` harness conversation in Durable Object SQLite
-    (`openDurableObjectSqliteStorage`), with alarm-based wakeups for durable sleeps/retries.
-  - Connects to the La Bolsa MCP server with `@earendil-works/pi-mcp` over Streamable HTTP and exposes
-    the gameplay tools (`get_room_state`, `simulate_turn`, `execute_turn_plan`, crash settlement,
-    pre-queues, etc.) as durable tools.
-  - Runs the configured Fireworks model with the operational guardrails + La Bolsa strategy guide
-    loaded from `skills/labolsa-play-turn/SKILL.md` and `skills/labolsa-strategy/SKILL.md`
-    (`src/agent.ts` declares agent identity with real model/harness/skillTag).
-  - `npm run sync-skills` generates `src/skills.generated.ts` from those markdown skills;
-    `dev`, `deploy`, `test`, and `typecheck` run it automatically.
-  - Each webhook event is submitted as a durable input with an idempotency `requestId` derived from
-    the webhook delivery ID, so retries do not double-play turns.
-- **Hook registration (`scripts/register-hook.mjs`)** — creates/updates the La Bolsa turn hook and sends a test event.
+  - `GET /health` — unauthenticated health check.
+  - `POST /webhook` — verifies Standard Webhooks HMAC-SHA256 (`webhook-id`, `webhook-timestamp`,
+    `webhook-signature`), parses `{ protocolVersion, event }`, and forwards to `BolsaControlPlane`.
+  - `/admin/*` (plus aliases `GET /status`, `POST /poll`, `POST /trigger`) — authenticated with
+    `Authorization: Bearer $ADMIN_TOKEN` and routed to `BolsaControlPlane`.
+  - Cron (`*/2 * * * *`) — triggers `BolsaControlPlane` `/poll` as a fallback if a webhook is missed.
+- **Control Plane DO (`src/control-plane.ts`) — `BolsaControlPlane` (singleton `"global"`)**
+  - Persists room enrollment (`active` / `paused` / `completed`), per-table model/thinking overrides,
+    and webhook sync state in DO SQLite (`src/enrollment-store.ts`).
+  - Only routes webhooks and cron `poll_action_items` results to **`active` enrolled rooms** —
+    unenrolled and `paused` tables are ignored so you can play other tables manually on the same account.
+  - Auto-marks rooms `completed` on `match_completed` / `room_closed` without waking the LLM.
+  - Best-effort syncs the La Bolsa webhook's `roomIds` / `enabled` state whenever enrollment changes
+    (once `WEBHOOK_URL` is set via env or `POST /admin/webhook/sync`).
+  - Exposes the admin API to browse public lobbies, join & ready up, attach to tables you joined on
+    the website, pause/resume, detach/abandon, inspect per-table status/spend, and override models per table.
+- **Per-Table DO (`src/table-player.ts`) — `TablePlayer` (1 DO per `roomId`)**
+  - Persists an isolated `pi-durable` conversation in DO SQLite (`openDurableObjectSqliteStorage`)
+    strictly scoped to one match — no cross-room context bleed, clean 68-card counting, independent
+    concurrency, and per-match token/cost accounting.
+  - Connects to La Bolsa MCP via `@earendil-works/pi-mcp`, enforces runtime `agentIdentity`, and loads
+    `skills/labolsa-play-turn/SKILL.md` + `skills/labolsa-strategy/SKILL.md` into a deterministic,
+    prompt-cache-friendly system prompt (`npm run sync-skills` generates `src/skills.generated.ts`).
+
+## Admin API (`Authorization: Bearer $ADMIN_TOKEN`)
+
+| Method & Path | What it does |
+| --- | --- |
+| `GET /admin/status` *(alias `GET /status`)* | Control-plane summary, webhook sync state, and live status/usage of every active `TablePlayer` DO. |
+| `GET /admin/rooms` | Lists locally enrolled rooms alongside all seated La Bolsa rooms (`list_my_rooms`) with enrollment status merged in. |
+| `GET /admin/rooms/public?q=&filter=&limit=` | Browses public joinable La Bolsa lobbies (`list_public_rooms`). |
+| `POST /admin/rooms/join` | Joins a lobby via MCP (`{ roomId, passcode? }` or `{ invitation }`), readies up (`ready: true` by default), enrolls it as `active`, and syncs the webhook. Supports optional `modelProvider`, `modelId`, `thinkingLevel`, `skillTag`, `notes`. |
+| `POST /admin/rooms/:roomId/attach` | Enrolls a table you already joined on the website (`{ ready?, trigger?, modelProvider?, modelId?, thinkingLevel?, skillTag?, notes? }`). |
+| `POST /admin/rooms/:roomId/pause` | Pauses clanker activity for the table (aborts in-flight run unless `abort: false`) and syncs the webhook. |
+| `POST /admin/rooms/:roomId/resume` | Resumes a paused table and syncs the webhook. |
+| `DELETE /admin/rooms/:roomId` | Detaches/abandons clanker management for the table: removes enrollment, aborts any running turn, clears its async pre-queue (`clearPrequeue: false` to keep), and syncs the webhook. *(La Bolsa MCP has no `leave_room` tool; detaching hands the seat back to you.)* |
+| `GET /admin/rooms/:roomId/status` | Full `TablePlayer` DO status (agent config, wake state, live run, inbox count, token usage). |
+| `POST /admin/rooms/:roomId/config` | Updates per-table `modelProvider`, `modelId`, `thinkingLevel`, `skillTag`, or `notes`. |
+| `POST /admin/rooms/:roomId/trigger` | Manually triggers a turn check/play on that table (`{ prompt? }`). |
+| `POST /admin/rooms/:roomId/reset` | Resets that table's durable conversation context (`{ handoff? }`). |
+| `POST /admin/rooms/:roomId/abort` | Aborts any in-flight run on that table. |
+| `POST /admin/poll` *(alias `POST /poll`)* | Runs the filtered `poll_action_items` fan-out across active enrolled tables. |
+| `POST /admin/webhook/sync` | Creates or updates the La Bolsa webhook to match active enrolled rooms (`{ webhookUrl?, hookName?, test? }`). |
 
 ## Setup
 
@@ -36,12 +58,12 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
    ```bash
    npm install
    ```
-2. Create secrets (local `.dev.vars` for `wrangler dev`, or `wrangler secret put` for production):
+2. Configure secrets (local `.dev.vars` for `wrangler dev`, or `wrangler secret put` for production):
    ```bash
-   BOLSA_PAT=lb_pat_...                    # La Bolsa PAT (must have hooks:write, game:read/write, etc.)
-   FIREWORKS_API_KEY=fw_...                # model provider key
+   BOLSA_PAT=lb_pat_...                              # La Bolsa PAT (game:read/write, rooms:write, hooks:write)
+   FIREWORKS_API_KEY=fw_...                          # model provider key
    WEBHOOK_SECRET=whsec_$(openssl rand -base64 24)   # Standard Webhooks signing secret
-   ADMIN_TOKEN=$(openssl rand -hex 24)     # protects /trigger, /poll, /status
+   ADMIN_TOKEN=$(openssl rand -hex 24)               # protects /admin/*, /status, /poll, /trigger
    ```
    Copy `.dev.vars.example` to `.dev.vars` for local development. Never commit secrets.
 3. Run locally:
@@ -50,8 +72,6 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
    mise run check     # sync skills + typecheck + tests
    mise run dev       # wrangler dev
    ```
-   Or use npm directly (`npm test`, `npm run dev`, etc.). `mise tasks` shows all tasks:
-   `install`, `sync-skills`, `dev`, `typecheck`, `test`, `check`, `deploy`, `hook`, `trigger`, `status`.
 4. Deploy:
    ```bash
    wrangler secret put BOLSA_PAT
@@ -60,25 +80,33 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
    wrangler secret put ADMIN_TOKEN
    npm run deploy
    ```
-   Adjust `MODEL_ID`, `MODEL_PROVIDER`, `THINKING_LEVEL`, `AGENT_HARNESS`, `SKILL_TAG` in `wrangler.toml` if needed.
-5. Register the webhook against the deployed Worker (HTTPS URL required):
+   Adjust `MODEL_ID`, `MODEL_PROVIDER`, `THINKING_LEVEL`, `AGENT_HARNESS`, `SKILL_TAG`, or `HOOK_NAME` in `wrangler.toml` if needed (and optionally set `WEBHOOK_URL` so the Control Plane auto-syncs the webhook when tables are joined/attached/detached).
+5. Point the Control Plane at your deployed webhook URL once:
    ```bash
-   BOLSA_PAT=... \
-   WEBHOOK_URL=https://stonksclanker.<your-subdomain>.workers.dev/webhook \
-   WEBHOOK_SECRET=whsec_... \
-   node scripts/register-hook.mjs
+   curl -X POST https://stonksclanker.<your-subdomain>.workers.dev/admin/webhook/sync \
+     -H "Authorization: Bearer $ADMIN_TOKEN" \
+     -H 'content-type: application/json' \
+     -d '{"webhookUrl":"https://stonksclanker.<your-subdomain>.workers.dev/webhook"}'
    ```
-   Pass room UUIDs as arguments to restrict the hook to specific rooms, or omit for all rooms.
-6. Optional manual kick:
+   *(Or register manually with `scripts/register-hook.mjs`.)*
+6. Enroll tables:
    ```bash
-   curl -X POST https://stonksclanker.<your-subdomain>.workers.dev/trigger \
+   # Attach to a table you joined on the website:
+   curl -X POST https://stonksclanker.<your-subdomain>.workers.dev/admin/rooms/<room-uuid>/attach \
      -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' -d '{}'
+
+   # Or join a lobby directly via the Control Plane (and auto-ready):
+   curl -X POST https://stonksclanker.<your-subdomain>.workers.dev/admin/rooms/join \
+     -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
+     -d '{"roomId":"<room-uuid>","ready":true}'
+
+   # Detach/abandon clanker management for a table:
+   curl -X DELETE https://stonksclanker.<your-subdomain>.workers.dev/admin/rooms/<room-uuid> \
+     -H "Authorization: Bearer $ADMIN_TOKEN"
    ```
 
 ## Notes
 
-- `includePrivateHand` is always `false`; webhooks only notify, and the agent reads its private hand
-  through `get_room_state` over MCP.
-- The agent is instructed to check `purchaseLimit` / `splits` per room, dry-run lines with
-  `simulate_turn`, settle crashes before turns, and never write when it is not its turn.
-- Local state lives under `.wrangler/`; delete that directory to reset the local harness conversation.
+- `includePrivateHand` is always `false`; webhooks only notify, and each `TablePlayer` reads its private hand through `get_room_state` over MCP.
+- The agent checks `purchaseLimit` / `splits` per room, dry-runs lines with `simulate_turn`, settles crashes before turns, and never writes out of turn.
+- Local state lives under `.wrangler/`; delete that directory to reset local DO state.
