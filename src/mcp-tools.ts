@@ -230,6 +230,11 @@ export class BolsaMcp {
     this.#identityDeclared = true;
   }
 
+  async ensureIdentity(): Promise<void> {
+    if (this.#identityDeclared) return;
+    await this.declareIdentity();
+  }
+
   async buildExtension() {
     const tools = await this.listTools();
     const allowed = new Set<string>(this.config.allowedTools ?? DEFAULT_ALLOWED_TOOLS);

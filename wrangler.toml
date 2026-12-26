@@ -5,12 +5,13 @@ compatibility_flags = ["nodejs_compat"]
 
 [durable_objects]
 bindings = [
-  { name = "BOLSA_PLAYER", class_name = "BolsaPlayer" }
+  { name = "CONTROL_PLANE", class_name = "BolsaControlPlane" },
+  { name = "TABLE_PLAYER", class_name = "TablePlayer" }
 ]
 
 [[migrations]]
 tag = "v1"
-new_sqlite_classes = ["BolsaPlayer"]
+new_sqlite_classes = ["BolsaControlPlane", "TablePlayer"]
 
 [triggers]
 crons = ["*/2 * * * *"]
@@ -22,3 +23,4 @@ MODEL_ID = "accounts/fireworks/models/deepseek-v4p1-flash-1214"
 THINKING_LEVEL = "low"
 AGENT_HARNESS = "pi-durable"
 SKILL_TAG = "stonksclanker-v1"
+HOOK_NAME = "stonksclanker pi-durable"

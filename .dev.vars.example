@@ -2,5 +2,7 @@ BOLSA_PAT=lb_pat_xxx
 FIREWORKS_API_KEY=fw_xxx
 # Standard Webhooks signing secret configured on the La Bolsa turn hook (whsec_...)
 WEBHOOK_SECRET=whsec_xxx
-# Bearer token for POST /trigger and /status
+# Bearer token for /admin/*, /trigger, /poll, and /status
 ADMIN_TOKEN=change-me
+# Optional: deployed Worker webhook URL (https://<worker>/webhook) for automatic hook roomIds sync
+# WEBHOOK_URL=https://stonksclanker.<your-subdomain>.workers.dev/webhook

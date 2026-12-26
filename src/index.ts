@@ -1,7 +1,9 @@
-import { BolsaPlayer, type Env } from "./agent.js";
+import { BolsaControlPlane } from "./control-plane.js";
+import type { Env } from "./env.js";
+import { TablePlayer } from "./table-player.js";
 import { parseWebhookEvent, verifyStandardWebhook } from "./webhook.js";
 
-export { BolsaPlayer };
+export { BolsaControlPlane, TablePlayer };
 
 function json(data: unknown, init?: ResponseInit): Response {
   return Response.json(data, init);
@@ -14,13 +16,28 @@ function timingSafeEqualString(a: string, b: string): boolean {
   return diff === 0;
 }
 
+function isAuthorizedAdmin(request: Request, env: Env): { ok: true } | { ok: false; response: Response } {
+  if (!env.ADMIN_TOKEN) {
+    return { ok: false, response: json({ error: "ADMIN_TOKEN is not configured" }, { status: 503 }) };
+  }
+  const auth = request.headers.get("authorization") ?? "";
+  const expected = `Bearer ${env.ADMIN_TOKEN}`;
+  if (!timingSafeEqualString(auth, expected)) {
+    return { ok: false, response: json({ error: "unauthorized" }, { status: 401 }) };
+  }
+  return { ok: true };
+}
+
+function getControlPlaneStub(env: Env): DurableObjectStub {
+  const id = env.CONTROL_PLANE.idFromName("global");
+  return env.CONTROL_PLANE.get(id);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const id = env.BOLSA_PLAYER.idFromName("player");
-    const stub = env.BOLSA_PLAYER.get(id);
 
-    if (url.pathname === "/health") {
+    if (url.pathname === "/health" && request.method === "GET") {
       return json({ ok: true, service: "stonksclanker" });
     }
 
@@ -39,9 +56,12 @@ export default {
       }
       const parsed = parseWebhookEvent(body);
       if (!parsed) return json({ error: "invalid webhook payload" }, { status: 400 });
+
       const headers = new Headers({ "content-type": "application/json" });
       const webhookId = request.headers.get("webhook-id");
       if (webhookId) headers.set("x-webhook-delivery-id", webhookId);
+
+      const stub = getControlPlaneStub(env);
       return stub.fetch(
         new Request("https://do/webhook", {
           method: "POST",
@@ -51,25 +71,25 @@ export default {
       );
     }
 
-    const isAdminPost =
-      request.method === "POST" &&
-      (url.pathname === "/trigger" ||
-        url.pathname === "/poll" ||
-        url.pathname === "/reset" ||
-        url.pathname === "/abort");
-    const isAdminGet = request.method === "GET" && url.pathname === "/status";
+    const isAdminRoute =
+      url.pathname === "/admin" ||
+      url.pathname.startsWith("/admin/") ||
+      (url.pathname === "/status" && request.method === "GET") ||
+      (url.pathname === "/poll" && request.method === "POST") ||
+      (url.pathname === "/trigger" && request.method === "POST");
 
-    if (isAdminPost || isAdminGet) {
-      if (!env.ADMIN_TOKEN) return json({ error: "ADMIN_TOKEN is not configured" }, { status: 503 });
-      const auth = request.headers.get("authorization") ?? "";
-      const expected = `Bearer ${env.ADMIN_TOKEN}`;
-      if (!timingSafeEqualString(auth, expected)) return json({ error: "unauthorized" }, { status: 401 });
-      const body = request.method === "POST" ? await request.text() : undefined;
+    if (isAdminRoute) {
+      const auth = isAuthorizedAdmin(request, env);
+      if (!auth.ok) return auth.response;
+
+      const hasBody = request.method !== "GET" && request.method !== "HEAD";
+      const body = hasBody ? await request.text() : undefined;
+      const stub = getControlPlaneStub(env);
       return stub.fetch(
-        new Request(`https://do${url.pathname}`, {
+        new Request(`https://do${url.pathname}${url.search}`, {
           method: request.method,
-          headers: request.method === "POST" ? { "content-type": "application/json" } : undefined,
-          body,
+          headers: hasBody ? { "content-type": "application/json" } : undefined,
+          body: hasBody && body ? body : undefined,
         }),
       );
     }
@@ -78,8 +98,7 @@ export default {
   },
 
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    const id = env.BOLSA_PLAYER.idFromName("player");
-    const stub = env.BOLSA_PLAYER.get(id);
+    const stub = getControlPlaneStub(env);
     const res = await stub.fetch(new Request("https://do/poll", { method: "POST" }));
     if (!res.ok) {
       console.error("scheduled poll failed", res.status, await res.text().catch(() => ""));

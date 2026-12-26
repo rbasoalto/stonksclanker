@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { eventPrompt, parseThinkingLevel, pollFingerprint, shouldWakeForWebhook } from "../src/agent.js";
+import { parseThinkingLevel } from "../src/env.js";
 import { runtimeSection } from "../src/prompt.js";
+import { eventPrompt, pollFingerprint, shouldWakeForWebhook } from "../src/table-player.js";
 import type { LaBolsaWebhookEvent } from "../src/webhook.js";
 
 function makeEvent(kind: string): LaBolsaWebhookEvent {
@@ -22,11 +23,12 @@ function makeEvent(kind: string): LaBolsaWebhookEvent {
 }
 
 describe("prompt and agent helpers", () => {
-  it("keeps runtimeSection deterministic across calls for prompt caching", () => {
-    const a = runtimeSection({ model: "m", harness: "pi-durable", skillTag: "v1" });
-    const b = runtimeSection({ model: "m", harness: "pi-durable", skillTag: "v1" });
+  it("keeps runtimeSection deterministic across calls and scopes to roomId when set", () => {
+    const a = runtimeSection({ model: "m", harness: "pi-durable", skillTag: "v1", roomId: "room_42" });
+    const b = runtimeSection({ model: "m", harness: "pi-durable", skillTag: "v1", roomId: "room_42" });
     expect(a).toBe(b);
     expect(a).not.toContain("Current time:");
+    expect(a).toContain("Assigned table roomId: room_42");
   });
 
   it("parses thinking levels with safe default", () => {
