@@ -1,6 +1,4 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai/models";
-import { fireworksProvider } from "@earendil-works/pi-ai/providers/fireworks";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import {
   createRegistry,
@@ -22,6 +20,7 @@ import {
   type TableConfigOverrides,
 } from "./env.js";
 import { BolsaMcp } from "./mcp-tools.js";
+import { createBolsaModels } from "./models.js";
 import { POLICY_SECTION, runtimeSection, STRATEGY_SECTION } from "./prompt.js";
 import { eventPrompt, pollFingerprint, shouldWakeForWebhook, summarizeEntry } from "./table-helpers.js";
 import { parseWebhookEvent } from "./webhook.js";
@@ -105,13 +104,7 @@ export class TablePlayer implements DurableObject {
         console.error("MCP initialization failed during TablePlayer startup; will retry lazily", error);
       }
 
-      const models = createModels({
-        authContext: {
-          env: async (name) => (this.env as unknown as Record<string, string | undefined>)[name],
-          fileExists: async () => false,
-        },
-      });
-      models.setProvider(fireworksProvider());
+      const models = createBolsaModels(this.env);
 
       const onWake = (wake: Wake) => {
         void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed"));
@@ -223,6 +216,7 @@ export class TablePlayer implements DurableObject {
     this.#resolvedConfig = nextConfig;
 
     const identityChanged =
+      prevConfig.modelProvider !== nextConfig.modelProvider ||
       prevConfig.modelId !== nextConfig.modelId ||
       prevConfig.agentHarness !== nextConfig.agentHarness ||
       prevConfig.skillTag !== nextConfig.skillTag;

@@ -199,22 +199,30 @@
                 <div class="form-grid">
                   <div class="field">
                     <label for="cfg-provider">Model Provider</label>
-                    <input id="cfg-provider" class="input mono" type="text" placeholder="inherit (fireworks)" />
+                    <select id="cfg-provider" class="select">
+                      <option value="">inherit default</option>
+                      <option value="fireworks">fireworks</option>
+                      <option value="openrouter">openrouter</option>
+                    </select>
                   </div>
                   <div class="field">
                     <label for="cfg-thinking">Thinking Level</label>
                     <select id="cfg-thinking" class="select">
                       <option value="">inherit default</option>
                       <option value="off">off</option>
+                      <option value="minimal">minimal</option>
                       <option value="low">low</option>
+                      <option value="medium">medium</option>
                       <option value="high">high</option>
+                      <option value="xhigh">xhigh</option>
                       <option value="max">max</option>
                     </select>
                   </div>
                 </div>
                 <div class="field">
                   <label for="cfg-model">Model ID</label>
-                  <input id="cfg-model" class="input mono" type="text" placeholder="inherit default model" />
+                  <input id="cfg-model" class="input mono" type="text" list="cfg-model-options" placeholder="inherit default model" autocomplete="off" />
+                  <datalist id="cfg-model-options"></datalist>
                 </div>
                 <div class="form-grid">
                   <div class="field">
@@ -287,19 +295,35 @@
           <input id="attach-room-id" type="hidden" />
           <div class="form-grid">
             <div class="field">
+              <label for="attach-provider">Model Provider</label>
+              <select id="attach-provider" class="select">
+                <option value="">inherit default</option>
+                <option value="fireworks">fireworks</option>
+                <option value="openrouter">openrouter</option>
+              </select>
+            </div>
+            <div class="field">
               <label for="attach-thinking">Thinking Level</label>
               <select id="attach-thinking" class="select">
                 <option value="">inherit default</option>
                 <option value="off">off</option>
+                <option value="minimal">minimal</option>
                 <option value="low">low</option>
+                <option value="medium">medium</option>
                 <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
                 <option value="max">max</option>
               </select>
             </div>
-            <div class="field">
-              <label for="attach-notes">Notes</label>
-              <input id="attach-notes" class="input" type="text" placeholder="Optional label" />
-            </div>
+          </div>
+          <div class="field">
+            <label for="attach-model">Model ID</label>
+            <input id="attach-model" class="input mono" type="text" list="attach-model-options" placeholder="inherit default model" autocomplete="off" />
+            <datalist id="attach-model-options"></datalist>
+          </div>
+          <div class="field">
+            <label for="attach-notes">Notes</label>
+            <input id="attach-notes" class="input" type="text" placeholder="Optional label" />
           </div>
           <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px">
             <label class="checkbox-row">

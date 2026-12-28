@@ -1,7 +1,15 @@
 import type { CallToolResult } from "@earendil-works/pi-mcp";
 import { EnrollmentStore, type EnrolledRoom, type SqlExecLike } from "./enrollment-store.js";
-import { isValidThinkingLevel, parsePollIntervalMs, type Env, type TableConfigOverrides } from "./env.js";
+import {
+  isSupportedModelProvider,
+  isValidThinkingLevel,
+  parsePollIntervalMs,
+  SUPPORTED_MODEL_PROVIDERS,
+  type Env,
+  type TableConfigOverrides,
+} from "./env.js";
 import { BolsaMcp } from "./mcp-tools.js";
+import { getModelsCatalog } from "./models.js";
 import { parseWebhookEvent } from "./webhook.js";
 
 export const DEFAULT_HOOK_EVENTS = [
@@ -87,8 +95,11 @@ function extractOverrides(body: Record<string, unknown>): {
 
   const overrides: TableConfigOverrides = {};
   if ("modelProvider" in body) {
-    if (body.modelProvider !== null && typeof body.modelProvider !== "string") {
-      return { ok: false, error: "modelProvider must be a string or null" };
+    if (body.modelProvider !== null && !isSupportedModelProvider(body.modelProvider)) {
+      return {
+        ok: false,
+        error: `invalid modelProvider (supported: ${SUPPORTED_MODEL_PROVIDERS.join(", ")})`,
+      };
     }
     overrides.modelProvider = body.modelProvider;
   }
@@ -550,6 +561,14 @@ export class ControlPlaneRouter {
         webhook: this.#deps.store.getWebhookSettings(),
         activeTables: tableStatuses,
         enrolledRooms: rooms,
+      });
+    }
+
+    // 3b. List supported LLM providers, key configuration status, and available models
+    if (path === "/admin/models" && request.method === "GET") {
+      return Response.json({
+        ok: true,
+        ...getModelsCatalog(this.#deps.env),
       });
     }
 

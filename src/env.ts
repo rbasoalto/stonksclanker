@@ -4,7 +4,8 @@ export interface Env {
   CONTROL_PLANE: DurableObjectNamespace;
   TABLE_PLAYER: DurableObjectNamespace;
   BOLSA_PAT: string;
-  FIREWORKS_API_KEY: string;
+  FIREWORKS_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
   BOLSA_MCP_URL: string;
   MODEL_PROVIDER: string;
   MODEL_ID: string;
@@ -19,6 +20,15 @@ export interface Env {
   HOOK_NAME?: string;
   /** Optional control-plane fallback poll interval in milliseconds (default 120000, min 15000). */
   POLL_INTERVAL_MS?: string;
+}
+
+export const SUPPORTED_MODEL_PROVIDERS = ["fireworks", "openrouter"] as const;
+export type SupportedModelProvider = (typeof SUPPORTED_MODEL_PROVIDERS)[number];
+
+const SUPPORTED_MODEL_PROVIDER_SET = new Set<string>(SUPPORTED_MODEL_PROVIDERS);
+
+export function isSupportedModelProvider(value: unknown): value is SupportedModelProvider {
+  return typeof value === "string" && SUPPORTED_MODEL_PROVIDER_SET.has(value);
 }
 
 export interface TableConfigOverrides {

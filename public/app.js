@@ -7,6 +7,7 @@ const state = {
   baseUrl: (localStorage.getItem(STORAGE_BASE_URL_KEY) || "").replace(/\/+$/, ""),
   status: null,
   rooms: null,
+  modelsCatalog: null,
   publicLobbies: null,
   activeTab: "tables",
   tableFilter: "all",
@@ -112,6 +113,7 @@ function showApp() {
 
 function signOut(message = "") {
   state.token = "";
+  state.modelsCatalog = null;
   localStorage.removeItem(STORAGE_TOKEN_KEY);
   stopCountdown();
   showAuth(message);
@@ -435,8 +437,59 @@ function renderPublicLobbies() {
     </table>`;
 }
 
+function populateProviderSelect(selectEl) {
+  const catalog = state.modelsCatalog;
+  if (!catalog || !selectEl) return;
+  const currentValue = selectEl.value;
+  const options = [
+    `<option value="">inherit default (${esc(catalog.defaultProvider)})</option>`,
+    ...catalog.providers.map((p) => {
+      const suffix = p.configured ? "" : ` (${p.envVar} not set)`;
+      return `<option value="${esc(p.id)}">${esc(p.id)}${esc(suffix)}</option>`;
+    }),
+  ];
+  selectEl.innerHTML = options.join("");
+  selectEl.value = currentValue;
+}
+
+function populateModelDatalist(providerValue, datalistEl, inputEl) {
+  const catalog = state.modelsCatalog;
+  if (!catalog || !datalistEl) return;
+  const effectiveProvider = providerValue || catalog.defaultProvider;
+  const provider = catalog.providers.find((p) => p.id === effectiveProvider);
+  const models = provider?.models || [];
+  datalistEl.innerHTML = models
+    .map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`)
+    .join("");
+  if (inputEl) {
+    if (!providerValue || providerValue === catalog.defaultProvider) {
+      inputEl.placeholder = `inherit (${catalog.defaultModelId})`;
+    } else if (effectiveProvider === "openrouter") {
+      inputEl.placeholder = "e.g. anthropic/claude-sonnet-4.5 or openai/gpt-4.1";
+    } else {
+      inputEl.placeholder = `model ID for ${effectiveProvider}`;
+    }
+  }
+}
+
+async function loadModelsCatalog() {
+  try {
+    state.modelsCatalog = await api("/admin/models");
+    populateProviderSelect($("cfg-provider"));
+    populateProviderSelect($("attach-provider"));
+    populateModelDatalist($("cfg-provider").value, $("cfg-model-options"), $("cfg-model"));
+    populateModelDatalist($("attach-provider").value, $("attach-model-options"), $("attach-model"));
+  } catch {
+    // Non-fatal: inputs still work even if catalog endpoint is unavailable.
+  }
+}
+
 async function loadAll() {
-  const [status, rooms] = await Promise.all([api("/admin/status"), api("/admin/rooms")]);
+  const [status, rooms] = await Promise.all([
+    api("/admin/status"),
+    api("/admin/rooms"),
+    state.modelsCatalog ? Promise.resolve() : loadModelsCatalog(),
+  ]);
   state.status = status;
   state.rooms = rooms;
   renderMetrics();
@@ -556,7 +609,9 @@ async function refreshInspector(populateForm) {
     .join("");
 
   if (populateForm && enr) {
+    populateProviderSelect($("cfg-provider"));
     $("cfg-provider").value = enr.overrides?.modelProvider || "";
+    populateModelDatalist($("cfg-provider").value, $("cfg-model-options"), $("cfg-model"));
     $("cfg-model").value = enr.overrides?.modelId || "";
     $("cfg-thinking").value = enr.overrides?.thinkingLevel || "";
     $("cfg-skill").value = enr.overrides?.skillTag || "";
@@ -739,18 +794,28 @@ $("webhook-sync-form").addEventListener("submit", async (e) => {
 // Attach modal
 $("btn-close-attach-modal").addEventListener("click", () => $("attach-modal").close());
 $("btn-cancel-attach").addEventListener("click", () => $("attach-modal").close());
+$("attach-provider").addEventListener("change", () => {
+  populateModelDatalist($("attach-provider").value, $("attach-model-options"), $("attach-model"));
+});
 
 $("attach-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const roomId = $("attach-room-id").value;
+  const modelProvider = $("attach-provider").value || undefined;
+  const modelId = $("attach-model").value.trim() || undefined;
   const thinkingLevel = $("attach-thinking").value || undefined;
   const notes = $("attach-notes").value.trim() || undefined;
   const ready = $("attach-ready").checked;
   const trigger = $("attach-trigger").checked;
+  if (modelProvider && state.modelsCatalog && modelProvider !== state.modelsCatalog.defaultProvider && !modelId) {
+    toast(`Choose a Model ID for ${modelProvider} when overriding the provider.`, true);
+    $("attach-model").focus();
+    return;
+  }
   try {
     await api(`/admin/rooms/${encodeURIComponent(roomId)}/attach`, {
       method: "POST",
-      body: { thinkingLevel, notes, ready, trigger },
+      body: { modelProvider, modelId, thinkingLevel, notes, ready, trigger },
     });
     $("attach-modal").close();
     toast("Clanker attached to table");
@@ -828,6 +893,10 @@ document.addEventListener("click", async (e) => {
     if (action === "open-attach") {
       $("attach-room-id").value = roomId;
       $("attach-room-label").textContent = `${roomName} (${roomId})`;
+      populateProviderSelect($("attach-provider"));
+      $("attach-provider").value = "";
+      $("attach-model").value = "";
+      populateModelDatalist("", $("attach-model-options"), $("attach-model"));
       $("attach-thinking").value = "";
       $("attach-notes").value = "";
       $("attach-ready").checked = false;
@@ -952,12 +1021,23 @@ $("inspector-actions").addEventListener("click", async (e) => {
   }
 });
 
+$("cfg-provider").addEventListener("change", () => {
+  populateModelDatalist($("cfg-provider").value, $("cfg-model-options"), $("cfg-model"));
+});
+
 $("inspector-config-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!state.inspectorRoomId) return;
+  const modelProvider = $("cfg-provider").value.trim() || null;
+  const modelId = $("cfg-model").value.trim() || null;
+  if (modelProvider && state.modelsCatalog && modelProvider !== state.modelsCatalog.defaultProvider && !modelId) {
+    toast(`Choose a Model ID for ${modelProvider} when overriding the provider.`, true);
+    $("cfg-model").focus();
+    return;
+  }
   const body = {
-    modelProvider: $("cfg-provider").value.trim() || null,
-    modelId: $("cfg-model").value.trim() || null,
+    modelProvider,
+    modelId,
     thinkingLevel: $("cfg-thinking").value || null,
     skillTag: $("cfg-skill").value.trim() || null,
     notes: $("cfg-notes").value.trim() || null,

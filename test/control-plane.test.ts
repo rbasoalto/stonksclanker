@@ -531,4 +531,53 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
     expect(jsonlRes.headers.get("content-disposition")).toContain("stonksclanker-room-a-transcript.jsonl");
     expect(await jsonlRes.text()).toBe('{"id":"1","kind":"pi.assistant"}\n');
   });
+
+  it("serves GET /admin/models and validates per-table modelProvider overrides", async () => {
+    const h = createHarness({ OPENROUTER_API_KEY: "sk-or-test" });
+    const res = await h.router.handle(new Request("https://do/admin/models", { method: "GET" }));
+    expect(res.status).toBe(200);
+    const catalog = (await res.json()) as {
+      ok: boolean;
+      defaultProvider: string;
+      providers: Array<{ id: string; configured: boolean; models: Array<{ id: string }> }>;
+    };
+    expect(catalog.ok).toBe(true);
+    expect(catalog.defaultProvider).toBe("fireworks");
+    expect(catalog.providers.find((p) => p.id === "openrouter")?.configured).toBe(true);
+
+    // Attaching with an unsupported provider is rejected cleanly
+    const badAttach = await h.router.handle(
+      new Request("https://do/admin/rooms/room-bad/attach", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ modelProvider: "unknown-provider", modelId: "foo/bar" }),
+      }),
+    );
+    expect(badAttach.status).toBe(400);
+
+    // Attaching a table with OpenRouter persists and configures the TablePlayer DO
+    const okAttach = await h.router.handle(
+      new Request("https://do/admin/rooms/room-or/attach", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ modelProvider: "openrouter", modelId: "openai/gpt-4.1" }),
+      }),
+    );
+    expect(okAttach.status).toBe(200);
+    expect(h.store.getRoom("room-or")?.overrides).toMatchObject({
+      modelProvider: "openrouter",
+      modelId: "openai/gpt-4.1",
+    });
+    expect(h.tableRequests).toContainEqual(
+      expect.objectContaining({
+        roomId: "room-or",
+        path: "/configure",
+        body: {
+          roomId: "room-or",
+          config: { modelProvider: "openrouter", modelId: "openai/gpt-4.1" },
+        },
+      }),
+    );
+  });
 });
+
