@@ -1,6 +1,6 @@
 import { isValidThinkingLevel, type TableConfigOverrides } from "./env.js";
 
-export type RoomStatus = "active" | "paused" | "completed";
+export type RoomStatus = "active" | "paused" | "completed" | "detached";
 
 export interface EnrolledRoom {
   roomId: string;
@@ -60,7 +60,9 @@ function rowToRoom(row: EnrolledRoomRow): EnrolledRoom {
   if (row.skill_tag) overrides.skillTag = row.skill_tag;
 
   const status: RoomStatus =
-    row.status === "paused" || row.status === "completed" ? row.status : "active";
+    row.status === "paused" || row.status === "completed" || row.status === "detached"
+      ? row.status
+      : "active";
 
   return {
     roomId: row.room_id,

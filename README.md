@@ -21,8 +21,8 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
   - Only routes webhooks and fallback `poll_action_items` results to **`active` enrolled rooms** —
     unenrolled and `paused` tables are ignored so you can play other tables manually on the same account.
   - Uses a **self-arming DO `alarm()`** (`POLL_INTERVAL_MS`, default 2 minutes) as a fallback poll
-    only while at least one room is `active`; when 0 rooms are active, the alarm is deleted so the
-    Worker has **zero idle invocations**.
+    only while at least one room is `active`; reconciles active rooms against `list_my_rooms` so
+    finished games auto-complete and disarm the alarm even if a `match_completed` webhook is missed.
   - Auto-marks rooms `completed` on `match_completed` / `room_closed` without waking the LLM.
   - Best-effort syncs the La Bolsa webhook's `roomIds` / `enabled` state whenever enrollment changes
     (once `WEBHOOK_URL` is set via env or `POST /admin/webhook/sync`).
@@ -41,15 +41,15 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
 | Method & Path | What it does |
 | --- | --- |
 | `GET /admin/status` | Control-plane summary, alarm schedule, webhook sync state, and live status/usage of every active `TablePlayer` DO. |
-| `GET /admin/rooms` | Lists locally enrolled rooms alongside all seated La Bolsa rooms (`list_my_rooms`) with enrollment status merged in. |
+| `GET /admin/rooms` | Lists locally enrolled rooms alongside all seated La Bolsa rooms (`list_my_rooms`) with enrollment status merged in (and reconciles any newly finished active rooms to `completed`). |
 | `GET /admin/rooms/public?q=&filter=&limit=` | Browses public joinable La Bolsa lobbies (`list_public_rooms`). |
 | `POST /admin/rooms/join` | Joins a lobby via MCP (`{ roomId, passcode? }` or `{ invitation }`), readies up (`ready: true` by default), enrolls it as `active`, and syncs the webhook. Supports optional `modelProvider`, `modelId`, `thinkingLevel`, `skillTag`, `notes`. |
 | `POST /admin/rooms/:roomId/attach` | Enrolls a table you already joined on the website (`{ ready?, trigger?, modelProvider?, modelId?, thinkingLevel?, skillTag?, notes? }`). |
 | `POST /admin/rooms/:roomId/pause` | Pauses clanker activity for the table (aborts in-flight run unless `abort: false`) and syncs the webhook. |
 | `POST /admin/rooms/:roomId/resume` | Resumes a paused table and syncs the webhook. |
-| `DELETE /admin/rooms/:roomId` | Detaches/abandons clanker management for the table: removes enrollment, aborts any running turn, clears its async pre-queue (`clearPrequeue: false` to keep), and syncs the webhook. *(La Bolsa MCP has no `leave_room` tool; detaching hands the seat back to you.)* |
+| `DELETE /admin/rooms/:roomId` | Detaches clanker management for the table: marks enrollment `detached` (pass `?purge=true` to remove the Control Plane row), aborts any running turn, clears its async pre-queue (`clearPrequeue: false` to keep), and syncs the webhook. Never deletes the `TablePlayer` DO's transcript data. |
 | `GET /admin/rooms/:roomId/status` | Full `TablePlayer` DO status (agent config, wake state, live run, inbox count, token usage). |
-| `GET /admin/rooms/:roomId/transcript?limit=30` | Recent summarized durable transcript entries (reasoning, tool calls, outputs) for that table. |
+| `GET /admin/rooms/:roomId/transcript` | Durable conversation transcript for that table. Supports `?limit=40` (default summarized tail), `?all=true` (full match history), `?format=raw` (untruncated JSON + usage), and `?format=jsonl` (NDJSON download). |
 | `POST /admin/rooms/:roomId/config` | Updates per-table `modelProvider`, `modelId`, `thinkingLevel`, `skillTag`, or `notes`. |
 | `POST /admin/rooms/:roomId/trigger` | Manually triggers a turn check/play on that table (`{ prompt? }`). |
 | `POST /admin/rooms/:roomId/reset` | Resets that table's durable conversation context (`{ handoff? }`). |

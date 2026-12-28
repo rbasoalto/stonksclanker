@@ -232,11 +232,11 @@ function getMergedTables() {
     });
   }
 
-  // Sort: active clanker first, then paused, then playing human, then completed/finished
+  // Sort: active clanker first, then paused, then playing human, then completed/detached/finished
   const weight = (r) => {
     if (r.enrollment?.status === "active") return 0;
     if (r.enrollment?.status === "paused") return 1;
-    if (r.gameStatus !== "finished" && r.enrollment?.status !== "completed") return 2;
+    if (r.gameStatus !== "finished" && r.enrollment?.status !== "completed" && r.enrollment?.status !== "detached") return 2;
     return 3;
   };
   rows.sort((a, b) => weight(a) - weight(b));
@@ -247,9 +247,10 @@ function renderTables() {
   const container = $("tables-content");
   const rows = getMergedTables();
   const filtered = rows.filter((r) => {
-    if (state.tableFilter === "enrolled") return Boolean(r.enrollment && r.enrollment.status !== "completed");
-    if (state.tableFilter === "human") return !r.enrollment && r.gameStatus !== "finished";
-    if (state.tableFilter === "finished") return r.gameStatus === "finished" || r.enrollment?.status === "completed";
+    const st = r.enrollment?.status;
+    if (state.tableFilter === "enrolled") return st === "active" || st === "paused";
+    if (state.tableFilter === "human") return (!r.enrollment || st === "detached") && r.gameStatus !== "finished";
+    if (state.tableFilter === "finished") return r.gameStatus === "finished" || st === "completed" || st === "detached";
     return true;
   });
 
@@ -279,6 +280,8 @@ function renderTables() {
         statusBadge = `<span class="badge badge-paused">Paused</span>`;
       } else if (enr?.status === "completed") {
         statusBadge = `<span class="badge badge-neutral">Completed</span>`;
+      } else if (enr?.status === "detached") {
+        statusBadge = `<span class="badge badge-neutral">Detached</span>`;
       }
 
       const urgency = r.mustSettleCrashes
@@ -305,16 +308,25 @@ function renderTables() {
       if (!enr) {
         if (r.gameStatus !== "finished") {
           actions.push(`<button class="btn btn-sm btn-emerald" data-action="open-attach" data-room="${esc(r.roomId)}" data-name="${esc(r.name)}">Attach</button>`);
+        } else {
+          // Allow inspecting previously detached finished rooms to recover transcripts.
+          actions.push(`<button class="btn btn-sm" data-action="inspect" data-room="${esc(r.roomId)}">Inspect</button>`);
         }
       } else {
         actions.push(`<button class="btn btn-sm" data-action="inspect" data-room="${esc(r.roomId)}">Inspect</button>`);
         if (enr.status === "active") {
           actions.push(`<button class="btn btn-sm" data-action="trigger" data-room="${esc(r.roomId)}">Trigger</button>`);
           actions.push(`<button class="btn btn-sm" data-action="pause" data-room="${esc(r.roomId)}">Pause</button>`);
+          actions.push(`<button class="btn btn-sm btn-danger" data-action="detach" data-room="${esc(r.roomId)}" data-name="${esc(r.name)}">Detach</button>`);
         } else if (enr.status === "paused") {
           actions.push(`<button class="btn btn-sm btn-emerald" data-action="resume" data-room="${esc(r.roomId)}">Resume</button>`);
+          actions.push(`<button class="btn btn-sm btn-danger" data-action="detach" data-room="${esc(r.roomId)}" data-name="${esc(r.name)}">Detach</button>`);
+        } else {
+          if (r.gameStatus !== "finished") {
+            actions.push(`<button class="btn btn-sm btn-emerald" data-action="open-attach" data-room="${esc(r.roomId)}" data-name="${esc(r.name)}">Re-attach</button>`);
+          }
+          actions.push(`<button class="btn btn-sm btn-ghost" data-action="purge" data-room="${esc(r.roomId)}" data-name="${esc(r.name)}" title="Remove from Control Plane list (transcript remains in TablePlayer DO)">Hide</button>`);
         }
-        actions.push(`<button class="btn btn-sm btn-danger" data-action="detach" data-room="${esc(r.roomId)}" data-name="${esc(r.name)}">${enr.status === "completed" ? "Remove" : "Detach"}</button>`);
       }
 
       return `
@@ -503,19 +515,27 @@ async function refreshInspector(populateForm) {
   const totalCost = usage.totalCost ?? usage.cost?.total;
 
   const actions = [];
+  const isArchived = !enr || enr.status === "completed" || enr.status === "detached";
   if (enr?.status === "active") {
     actions.push(`<button class="btn btn-sm btn-primary" data-iaction="trigger">Trigger Turn</button>`);
     actions.push(`<button class="btn btn-sm" data-iaction="pause">Pause</button>`);
   } else if (enr?.status === "paused") {
     actions.push(`<button class="btn btn-sm btn-emerald" data-iaction="resume">Resume</button>`);
   }
-  actions.push(`<button class="btn btn-sm" data-iaction="abort">Abort Run</button>`);
-  actions.push(`<button class="btn btn-sm" data-iaction="reset">Reset Context</button>`);
-  actions.push(`<button class="btn btn-sm btn-danger" data-iaction="detach">Detach</button>`);
+  if (!isArchived) {
+    actions.push(`<button class="btn btn-sm" data-iaction="abort">Abort Run</button>`);
+    actions.push(`<button class="btn btn-sm" data-iaction="reset">Reset Context</button>`);
+    actions.push(`<button class="btn btn-sm btn-danger" data-iaction="detach">Detach</button>`);
+  } else {
+    actions.push(`<button class="btn btn-sm btn-primary" data-iaction="download-json">Download Transcript JSON</button>`);
+    actions.push(`<button class="btn btn-sm" data-iaction="download-jsonl">Download JSONL</button>`);
+  }
   $("inspector-actions").innerHTML = actions.join("");
+  $("inspector-archive-note").hidden = !isArchived;
+  $("inspector-config-section").hidden = !enr;
 
   const kvs = [
-    ["Enrollment", enr ? enr.status : "unenrolled"],
+    ["Enrollment", enr ? enr.status : "archived (not enrolled)"],
     ["MCP Session", tbl.mcpConnected ? "Connected" : "Lazy / Disconnected"],
     ["Active Model", tbl.agent?.model ? `${tbl.agent.model.provider}/${tbl.agent.model.modelId}` : "—"],
     ["Thinking / Skill", `${tbl.agent?.thinkingLevel ?? "—"} · ${tbl.agent?.skillTag ?? "—"}`],
@@ -544,18 +564,30 @@ async function refreshInspector(populateForm) {
   }
 }
 
-async function loadTranscript(roomId) {
+async function loadTranscript(roomId, { all = false } = {}) {
   const list = $("transcript-entries");
+  const meta = $("transcript-meta");
+  const loadAllBtn = $("btn-transcript-all");
   list.innerHTML = `<div class="empty-state"><strong>Loading transcript…</strong></div>`;
   let data;
   try {
-    data = await api(`/admin/rooms/${encodeURIComponent(roomId)}/transcript?limit=40`);
+    const qs = all ? "all=true" : "limit=40";
+    data = await api(`/admin/rooms/${encodeURIComponent(roomId)}/transcript?${qs}`);
   } catch (err) {
     list.innerHTML = `<div class="empty-state"><strong>Failed to load transcript</strong><span>${esc(err.message)}</span></div>`;
+    meta.textContent = "Error";
+    loadAllBtn.hidden = true;
     throw err;
   }
   state.inspectorTranscript = data;
   const entries = data.entries || [];
+  meta.textContent = all
+    ? `All ${entries.length} entries${data.hasMore ? " (capped)" : ""}`
+    : data.hasMore
+      ? `Latest ${entries.length} entries (older exist)`
+      : `${entries.length} entries`;
+  loadAllBtn.hidden = all || !data.hasMore;
+
   if (entries.length === 0) {
     list.innerHTML = `<div class="empty-state"><strong>No transcript entries yet</strong><span>Trigger a turn or wait for a webhook to see the clanker's reasoning.</span></div>`;
     return;
@@ -579,6 +611,32 @@ async function loadTranscript(roomId) {
         </article>`;
     })
     .join("");
+}
+
+async function downloadTranscript(roomId, format) {
+  const url = `${state.baseUrl}/admin/rooms/${encodeURIComponent(roomId)}/transcript?all=true&format=${encodeURIComponent(format)}`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${state.token}` },
+  });
+  if (res.status === 401) {
+    signOut("Session expired or invalid ADMIN_TOKEN.");
+    return;
+  }
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }));
+    throw new Error(err.error || `Export failed (${res.status})`);
+  }
+  const blob = await res.blob();
+  const ext = format === "jsonl" ? "jsonl" : "json";
+  const a = document.createElement("a");
+  const objectUrl = URL.createObjectURL(blob);
+  a.href = objectUrl;
+  a.download = `stonksclanker-${roomId}-transcript.${ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  toast(`Downloaded ${ext.toUpperCase()} transcript`);
 }
 
 // Event bindings
@@ -780,10 +838,15 @@ document.addEventListener("click", async (e) => {
       toast(`Resumed ${roomName}`);
       await loadAll();
     } else if (action === "detach") {
-      if (!confirm(`Detach clanker from "${roomName}"? This aborts any active run and clears its async pre-queue.`)) return;
+      if (!confirm(`Detach clanker from "${roomName}"? This aborts any active run and clears its async pre-queue. Transcript history stays archived.`)) return;
       await api(`/admin/rooms/${encodeURIComponent(roomId)}`, { method: "DELETE", body: {} });
-      if (state.inspectorRoomId === roomId) closeInspector();
       toast(`Detached ${roomName}`);
+      await loadAll();
+    } else if (action === "purge") {
+      if (!confirm(`Hide "${roomName}" from the Control Plane list? Its transcript remains preserved in the TablePlayer Durable Object.`)) return;
+      await api(`/admin/rooms/${encodeURIComponent(roomId)}?purge=true`, { method: "DELETE", body: { clearPrequeue: false, purge: true } });
+      if (state.inspectorRoomId === roomId) closeInspector();
+      toast(`Removed ${roomName} from list`);
       await loadAll();
     } else if (action === "join-public") {
       let passcode;
@@ -816,6 +879,21 @@ $("btn-refresh-transcript").addEventListener("click", () => {
     loadTranscript(state.inspectorRoomId).catch((err) => toast(err.message, true));
   }
 });
+$("btn-transcript-all").addEventListener("click", () => {
+  if (state.inspectorRoomId) {
+    loadTranscript(state.inspectorRoomId, { all: true }).catch((err) => toast(err.message, true));
+  }
+});
+$("btn-download-json").addEventListener("click", () => {
+  if (state.inspectorRoomId) {
+    downloadTranscript(state.inspectorRoomId, "raw").catch((err) => toast(err.message, true));
+  }
+});
+$("btn-download-jsonl").addEventListener("click", () => {
+  if (state.inspectorRoomId) {
+    downloadTranscript(state.inspectorRoomId, "jsonl").catch((err) => toast(err.message, true));
+  }
+});
 
 $("inspector-actions").addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-iaction]");
@@ -845,10 +923,15 @@ $("inspector-actions").addEventListener("click", async (e) => {
       toast("Reset table context");
       state.inspectorTranscript = null;
     } else if (act === "detach") {
-      if (!confirm("Detach clanker from this table? Aborts any running turn and clears pre-queue.")) return;
+      if (!confirm("Detach clanker from this table? Aborts any running turn and clears pre-queue. Transcript stays archived.")) return;
       await api(`/admin/rooms/${encodeURIComponent(roomId)}`, { method: "DELETE", body: {} });
-      closeInspector();
       toast("Table detached");
+    } else if (act === "download-json") {
+      await downloadTranscript(roomId, "raw");
+      return;
+    } else if (act === "download-jsonl") {
+      await downloadTranscript(roomId, "jsonl");
+      return;
     }
     await loadAll();
   } catch (err) {
