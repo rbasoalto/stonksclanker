@@ -130,10 +130,48 @@ describe("Standard Webhooks verification", () => {
     });
   });
 
+  it("parses La Bolsa schemaVersion 1 envelopes with string event and nested room.roomId", () => {
+    const livePayload = {
+      schemaVersion: 1,
+      eventId: "evt_live_42",
+      event: "your_turn",
+      timestamp: 1798496532754,
+      test: false,
+      includePrivateHand: false,
+      room: {
+        roomId: "85c0b36f-62d8-478e-a1c2-df548b71f5a3",
+        roomName: "Clearing Livermore META",
+        url: "https://bolsa.robot-agachado.com/rooms",
+        agentPolicy: "open",
+      },
+      actionRequired: true,
+      offHours: false,
+      clock: null,
+      payload: { revision: 17 },
+    };
+
+    expect(isTestWebhookPayload(livePayload)).toBe(false);
+    const parsed = parseWebhookEvent(livePayload);
+    expect(parsed).toMatchObject({
+      protocolVersion: 1,
+      offHours: false,
+      event: {
+        roomId: "85c0b36f-62d8-478e-a1c2-df548b71f5a3",
+        kind: "your_turn",
+        eventId: "evt_live_42",
+        seq: 17,
+        atMs: 1798496532754,
+        summary: "your_turn in Clearing Livermore META",
+        payload: { revision: 17 },
+      },
+    });
+  });
+
   it("identifies synthetic test_hook ping payloads", () => {
     expect(isTestWebhookPayload({ type: "hook.test", timestamp: "2026-12-28T00:00:00Z", data: {} })).toBe(true);
     expect(isTestWebhookPayload({ protocolVersion: 1, event: { kind: "hook_test" } })).toBe(true);
     expect(isTestWebhookPayload({ test: true, hookId: "h1" })).toBe(true);
+    expect(isTestWebhookPayload({ schemaVersion: 1, event: "your_turn", test: true, room: { roomId: "00000000-0000-4000-8000-000000000000" } })).toBe(true);
     expect(isTestWebhookPayload({ type: "labolsa.test", data: { ping: true } })).toBe(true);
     expect(isTestWebhookPayload({ protocolVersion: 1, event: { kind: "your_turn", roomId: "r1" } })).toBe(false);
   });
