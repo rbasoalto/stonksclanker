@@ -10,7 +10,7 @@ import {
 } from "./env.js";
 import { BolsaMcp } from "./mcp-tools.js";
 import { getModelsCatalog } from "./models.js";
-import { parseWebhookEvent } from "./webhook.js";
+import { isTestWebhookPayload, parseWebhookEvent, summarizeWebhookPayload } from "./webhook.js";
 
 export const DEFAULT_HOOK_EVENTS = [
   "your_turn",
@@ -473,19 +473,68 @@ export class ControlPlaneRouter {
     // 1. Webhook routing (already HMAC-verified in Worker)
     if (path === "/webhook" && request.method === "POST") {
       const body = await request.json().catch(() => undefined);
-      const parsed = parseWebhookEvent(body);
-      if (!parsed) return Response.json({ error: "invalid webhook payload" }, { status: 400 });
+      if (body === undefined) return Response.json({ error: "invalid json" }, { status: 400 });
+
+      const deliveryId =
+        request.headers.get("x-webhook-delivery-id") ??
+        request.headers.get("webhook-id") ??
+        undefined;
+      const now = this.#now();
+
+      if (isTestWebhookPayload(body)) {
+        const summary = summarizeWebhookPayload(body);
+        this.#deps.store.recordWebhookDelivery({
+          receivedAt: now,
+          action: "test",
+          deliveryId: deliveryId ?? null,
+          kind: "test",
+          roomId: null,
+          summary,
+        });
+        return Response.json({ ok: true, action: "test" }, { status: 200 });
+      }
+
+      const parsed = parseWebhookEvent(body, deliveryId);
+      if (!parsed) {
+        const summary = summarizeWebhookPayload(body);
+        console.warn("unrecognized verified webhook payload", JSON.stringify(summary));
+        this.#deps.store.recordWebhookDelivery({
+          receivedAt: now,
+          action: "unrecognized",
+          deliveryId: deliveryId ?? null,
+          kind: null,
+          roomId: null,
+          summary,
+        });
+        return Response.json({ ok: true, action: "unrecognized" }, { status: 200 });
+      }
 
       const roomId = parsed.event.roomId;
       const enrolled = this.#deps.store.getRoom(roomId);
       if (!enrolled) {
+        this.#deps.store.recordWebhookDelivery({
+          receivedAt: now,
+          action: "unenrolled",
+          deliveryId: deliveryId ?? null,
+          kind: parsed.event.kind,
+          roomId,
+          summary: null,
+        });
         return Response.json({ ok: true, action: "unenrolled", roomId }, { status: 200 });
       }
 
-      this.#deps.store.recordEvent(roomId, parsed.event.kind, this.#now());
+      this.#deps.store.recordEvent(roomId, parsed.event.kind, now);
 
       if (TERMINAL_EVENTS.has(parsed.event.kind)) {
-        this.#deps.store.setStatus(roomId, "completed", this.#now());
+        this.#deps.store.setStatus(roomId, "completed", now);
+        this.#deps.store.recordWebhookDelivery({
+          receivedAt: now,
+          action: "completed",
+          deliveryId: deliveryId ?? null,
+          kind: parsed.event.kind,
+          roomId,
+          summary: null,
+        });
         await this.syncAlarm("ensure");
         const webhookSync = await this.syncWebhook();
         return Response.json(
@@ -495,16 +544,28 @@ export class ControlPlaneRouter {
       }
 
       if (enrolled.status !== "active") {
+        this.#deps.store.recordWebhookDelivery({
+          receivedAt: now,
+          action: enrolled.status,
+          deliveryId: deliveryId ?? null,
+          kind: parsed.event.kind,
+          roomId,
+          summary: null,
+        });
         return Response.json(
           { ok: true, action: enrolled.status, roomId, kind: parsed.event.kind },
           { status: 200 },
         );
       }
 
-      const deliveryId =
-        request.headers.get("x-webhook-delivery-id") ??
-        request.headers.get("webhook-id") ??
-        undefined;
+      this.#deps.store.recordWebhookDelivery({
+        receivedAt: now,
+        action: "routed",
+        deliveryId: deliveryId ?? null,
+        kind: parsed.event.kind,
+        roomId,
+        summary: null,
+      });
 
       const stub = this.#deps.getTableStub(roomId);
       return stub.fetch(
@@ -558,7 +619,10 @@ export class ControlPlaneRouter {
           intervalMs: this.#pollIntervalMs(),
           nextPollAt,
         },
-        webhook: this.#deps.store.getWebhookSettings(),
+        webhook: {
+          ...this.#deps.store.getWebhookSettings(),
+          lastDelivery: this.#deps.store.getLastWebhookDelivery(),
+        },
         activeTables: tableStatuses,
         enrolledRooms: rooms,
       });
