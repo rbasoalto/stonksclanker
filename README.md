@@ -46,6 +46,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
 | Method & Path | What it does |
 | --- | --- |
 | `GET /admin/status` | Control-plane summary, alarm schedule, webhook sync state, and live status/usage of every active `TablePlayer` DO. |
+| `GET /admin/models` | Lists supported LLM providers (`fireworks`, `openrouter`), whether each provider's API key is configured, default provider/model, and available `pi-ai` model IDs. |
 | `GET /admin/rooms` | Lists locally enrolled rooms alongside all seated La Bolsa rooms (`list_my_rooms`) with enrollment status merged in (and reconciles any newly finished active rooms to `completed`). |
 | `GET /admin/rooms/public?q=&filter=&limit=` | Browses public joinable La Bolsa lobbies (`list_public_rooms`). |
 | `POST /admin/rooms/join` | Joins a lobby via MCP (`{ roomId, passcode? }` or `{ invitation }`), readies up (`ready: true` by default), enrolls it as `active`, and syncs the webhook. Supports optional `modelProvider`, `modelId`, `thinkingLevel`, `skillTag`, `notes`. |
@@ -55,7 +56,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
 | `DELETE /admin/rooms/:roomId` | Detaches clanker management for the table: marks enrollment `detached` (pass `?purge=true` to remove the Control Plane row), aborts any running turn, clears its async pre-queue (`clearPrequeue: false` to keep), and syncs the webhook. Never deletes the `TablePlayer` DO's transcript data. |
 | `GET /admin/rooms/:roomId/status` | Full `TablePlayer` DO status (agent config, wake state, live run, inbox count, token usage). |
 | `GET /admin/rooms/:roomId/transcript` | Durable conversation transcript for that table. Supports `?limit=40` (default summarized tail), `?all=true` (full match history), `?format=raw` (untruncated JSON + usage), and `?format=jsonl` (NDJSON download). |
-| `POST /admin/rooms/:roomId/config` | Updates per-table `modelProvider`, `modelId`, `thinkingLevel`, `skillTag`, or `notes`. |
+| `POST /admin/rooms/:roomId/config` | Updates per-table `modelProvider` (`fireworks` or `openrouter`), `modelId`, `thinkingLevel`, `skillTag`, or `notes`. |
 | `POST /admin/rooms/:roomId/trigger` | Manually triggers a turn check/play on that table (`{ prompt? }`). |
 | `POST /admin/rooms/:roomId/reset` | Resets that table's durable conversation context (`{ handoff? }`). |
 | `POST /admin/rooms/:roomId/abort` | Aborts any in-flight run on that table. |
@@ -71,7 +72,8 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
 2. Configure secrets (local `.dev.vars` for `wrangler dev`, or `wrangler secret put` for production):
    ```bash
    BOLSA_PAT=lb_pat_...                              # La Bolsa PAT (game:read/write, rooms:write, hooks:write)
-   FIREWORKS_API_KEY=fw_...                          # model provider key
+   FIREWORKS_API_KEY=fw_...                          # Fireworks API key (default provider)
+   OPENROUTER_API_KEY=sk-or-...                      # Optional: OpenRouter API key for openrouter tables
    WEBHOOK_SECRET=whsec_$(openssl rand -base64 24)   # Standard Webhooks signing secret
    ADMIN_TOKEN=$(openssl rand -hex 24)               # protects /admin/*
    ```
@@ -79,13 +81,14 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
 3. Run locally:
    ```bash
    mise run install
-   mise run check     # sync skills + typecheck + tests
+   npm run check      # sync skills + syntax check + typecheck + tests
    mise run dev       # wrangler dev
    ```
 4. Deploy:
    ```bash
    wrangler secret put BOLSA_PAT
    wrangler secret put FIREWORKS_API_KEY
+   wrangler secret put OPENROUTER_API_KEY            # optional, for openrouter tables
    wrangler secret put WEBHOOK_SECRET
    wrangler secret put ADMIN_TOKEN
    npm run deploy

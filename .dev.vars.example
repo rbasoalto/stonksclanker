@@ -1,5 +1,7 @@
 BOLSA_PAT=lb_pat_xxx
 FIREWORKS_API_KEY=fw_xxx
+# Optional: enable OpenRouter models (set modelProvider="openrouter" globally or per table)
+OPENROUTER_API_KEY=sk-or-xxx
 # Standard Webhooks signing secret configured on the La Bolsa turn hook (whsec_...)
 WEBHOOK_SECRET=whsec_xxx
 # Bearer token for /admin/*
