@@ -18,6 +18,14 @@ export const DEFAULT_HOOK_EVENTS = [
 ] as const;
 
 const TERMINAL_EVENTS = new Set(["match_completed", "room_closed"]);
+const TERMINAL_ROOM_STATUSES = new Set([
+  "finished",
+  "closed",
+  "cancelled",
+  "canceled",
+  "abandoned",
+  "ended",
+]);
 const MAX_HOOK_ROOM_IDS = 50;
 
 export interface McpCaller {
@@ -298,10 +306,76 @@ export class ControlPlaneRouter {
     return desired;
   }
 
-  async runPoll(): Promise<{ status: number; body: Record<string, unknown> }> {
+  /**
+   * Reconciles locally active enrolled rooms against La Bolsa's live seated room list.
+   * Any active room reported in a terminal status (e.g. "finished" / "closed") is
+   * automatically marked "completed", disarming the poll alarm and syncing webhooks.
+   */
+  async reconcileActiveRoomsWithSeated(
+    seatedRooms: Array<Record<string, unknown>>,
+  ): Promise<string[]> {
     const activeRooms = this.#deps.store.listRooms("active");
+    if (activeRooms.length === 0 || seatedRooms.length === 0) return [];
+
+    const remoteById = new Map<string, Record<string, unknown>>();
+    for (const room of seatedRooms) {
+      if (typeof room.roomId === "string") {
+        remoteById.set(room.roomId, room);
+      }
+    }
+
+    const completedIds: string[] = [];
+    const now = this.#now();
+    for (const room of activeRooms) {
+      const remote = remoteById.get(room.roomId);
+      const remoteStatus = typeof remote?.status === "string" ? remote.status.toLowerCase() : "";
+      if (remoteStatus && TERMINAL_ROOM_STATUSES.has(remoteStatus)) {
+        this.#deps.store.setStatus(room.roomId, "completed", now);
+        completedIds.push(room.roomId);
+      }
+    }
+
+    if (completedIds.length > 0) {
+      await this.syncAlarm("ensure");
+      await this.syncWebhook().catch((err) =>
+        console.error("syncWebhook failed after finished-room reconciliation", err),
+      );
+    }
+    return completedIds;
+  }
+
+  async runPoll(): Promise<{ status: number; body: Record<string, unknown> }> {
+    let activeRooms = this.#deps.store.listRooms("active");
     if (activeRooms.length === 0) {
       return { status: 200, body: { ok: true, activeRooms: 0, action: "none" } };
+    }
+
+    // Best-effort reconcile against list_my_rooms so finished games retire even if
+    // a match_completed webhook was missed. Never block poll_action_items on failure.
+    let reconciledCompleted: string[] = [];
+    try {
+      const myRoomsRes = parseMcpJson<{ rooms?: Array<Record<string, unknown>> }>(
+        await this.#deps.mcp.call("list_my_rooms", {}),
+      );
+      if (myRoomsRes.ok && Array.isArray(myRoomsRes.data.rooms)) {
+        reconciledCompleted = await this.reconcileActiveRoomsWithSeated(myRoomsRes.data.rooms);
+        if (reconciledCompleted.length > 0) {
+          activeRooms = this.#deps.store.listRooms("active");
+          if (activeRooms.length === 0) {
+            return {
+              status: 200,
+              body: {
+                ok: true,
+                activeRooms: 0,
+                reconciledCompleted,
+                action: "reconciled",
+              },
+            };
+          }
+        }
+      }
+    } catch (error) {
+      console.error("list_my_rooms reconciliation during poll failed (continuing)", error);
     }
 
     const activeById = new Map(activeRooms.map((r) => [r.roomId, r]));
@@ -325,6 +399,7 @@ export class ControlPlaneRouter {
             activeRooms: activeRooms.length,
             totalItems: items.length,
             matchedItems: 0,
+            ...(reconciledCompleted.length > 0 ? { reconciledCompleted } : {}),
             action: "none",
           },
         };
@@ -354,6 +429,7 @@ export class ControlPlaneRouter {
           activeRooms: activeRooms.length,
           totalItems: items.length,
           matchedItems: matched.length,
+          ...(reconciledCompleted.length > 0 ? { reconciledCompleted } : {}),
           action: "dispatched",
           results: dispatches,
         },
@@ -465,6 +541,7 @@ export class ControlPlaneRouter {
           active: active.length,
           paused: rooms.filter((r) => r.status === "paused").length,
           completed: rooms.filter((r) => r.status === "completed").length,
+          detached: rooms.filter((r) => r.status === "detached").length,
         },
         polling: {
           intervalMs: this.#pollIntervalMs(),
@@ -478,20 +555,25 @@ export class ControlPlaneRouter {
 
     // 4. List rooms (enrolled + seated on La Bolsa)
     if (path === "/admin/rooms" && request.method === "GET") {
-      const enrolled = this.#deps.store.listRooms();
-      const enrolledMap = new Map(enrolled.map((r) => [r.roomId, r]));
-
       let seated: Array<Record<string, unknown>> = [];
       let seatedError: string | undefined;
+      let reconciledCompleted: string[] = [];
       try {
         const res = parseMcpJson<{ rooms?: Array<Record<string, unknown>> }>(
           await this.#deps.mcp.call("list_my_rooms", {}),
         );
-        if (res.ok) seated = res.data.rooms ?? [];
-        else seatedError = res.error;
+        if (res.ok) {
+          seated = res.data.rooms ?? [];
+          reconciledCompleted = await this.reconcileActiveRoomsWithSeated(seated);
+        } else {
+          seatedError = res.error;
+        }
       } catch (error) {
         seatedError = String(error);
       }
+
+      const enrolled = this.#deps.store.listRooms();
+      const enrolledMap = new Map(enrolled.map((r) => [r.roomId, r]));
 
       const mergedSeated = seated.map((room) => {
         const id = typeof room.roomId === "string" ? room.roomId : "";
@@ -506,6 +588,7 @@ export class ControlPlaneRouter {
         ok: true,
         enrolled,
         seated: mergedSeated,
+        ...(reconciledCompleted.length > 0 ? { reconciledCompleted } : {}),
         ...(seatedError ? { seatedError } : {}),
       });
     }
@@ -622,10 +705,22 @@ export class ControlPlaneRouter {
       const roomId = decodeURIComponent(roomMatch[1]!);
       const action = roomMatch[2];
 
-      // DELETE /admin/rooms/:roomId — detach / abandon clanker management for this table
+      // DELETE /admin/rooms/:roomId — detach clanker (keeps archived row for inspection unless ?purge=true)
       if (!action && request.method === "DELETE") {
-        const body = (await request.json().catch(() => ({}))) as { clearPrequeue?: boolean };
-        const existed = this.#deps.store.deleteRoom(roomId);
+        const body = (await request.json().catch(() => ({}))) as {
+          clearPrequeue?: boolean;
+          purge?: boolean;
+        };
+        const purge = url.searchParams.get("purge") === "true" || body.purge === true;
+        const existing = this.#deps.store.getRoom(roomId);
+        let existed = Boolean(existing);
+        let enrolled: EnrolledRoom | null = null;
+        if (purge) {
+          existed = this.#deps.store.deleteRoom(roomId);
+        } else if (existing) {
+          enrolled = this.#deps.store.setStatus(roomId, "detached", this.#now()) ?? null;
+        }
+
         const abortResult = await this.#tableJson(roomId, "/abort", { method: "POST" }).catch((err) => ({
           status: 500,
           data: { error: String(err) },
@@ -655,6 +750,8 @@ export class ControlPlaneRouter {
           ok: true,
           roomId,
           detached: existed,
+          purged: purge,
+          enrolled,
           abort: abortResult.data,
           prequeueCleared,
           nextPollAt,
@@ -774,12 +871,10 @@ export class ControlPlaneRouter {
         return Response.json({ ok: status < 400, roomId, enrolled, table: data }, { status });
       }
 
-      // GET /admin/rooms/:roomId/transcript
+      // GET /admin/rooms/:roomId/transcript (supports ?limit=, ?all=true, ?format=summary|raw|jsonl)
       if (action === "transcript" && request.method === "GET") {
-        const limit = url.searchParams.get("limit");
-        const qs = limit ? `?limit=${encodeURIComponent(limit)}` : "";
-        const { status, data } = await this.#tableJson(roomId, `/transcript${qs}`, { method: "GET" });
-        return Response.json(data, { status });
+        const stub = this.#deps.getTableStub(roomId);
+        return stub.fetch(new Request(`https://do/transcript${url.search}`, { method: "GET" }));
       }
 
       // POST /admin/rooms/:roomId/trigger

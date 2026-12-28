@@ -189,46 +189,57 @@
             <div id="inspector-actions" class="drawer-actions"></div>
             <dl id="inspector-kv" class="kv-grid"></dl>
 
-            <h3 class="section-heading">Per-Table Overrides</h3>
-            <form id="inspector-config-form">
-              <div class="form-grid">
-                <div class="field">
-                  <label for="cfg-provider">Model Provider</label>
-                  <input id="cfg-provider" class="input mono" type="text" placeholder="inherit (fireworks)" />
+            <p id="inspector-archive-note" class="muted" style="font-size: 12.5px; margin: 0 0 14px" hidden>
+              Read-only archive — this table's full transcript and usage remain preserved in its Durable Object.
+            </p>
+
+            <div id="inspector-config-section">
+              <h3 class="section-heading">Per-Table Overrides</h3>
+              <form id="inspector-config-form">
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="cfg-provider">Model Provider</label>
+                    <input id="cfg-provider" class="input mono" type="text" placeholder="inherit (fireworks)" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-thinking">Thinking Level</label>
+                    <select id="cfg-thinking" class="select">
+                      <option value="">inherit default</option>
+                      <option value="off">off</option>
+                      <option value="low">low</option>
+                      <option value="high">high</option>
+                      <option value="max">max</option>
+                    </select>
+                  </div>
                 </div>
                 <div class="field">
-                  <label for="cfg-thinking">Thinking Level</label>
-                  <select id="cfg-thinking" class="select">
-                    <option value="">inherit default</option>
-                    <option value="off">off</option>
-                    <option value="low">low</option>
-                    <option value="high">high</option>
-                    <option value="max">max</option>
-                  </select>
+                  <label for="cfg-model">Model ID</label>
+                  <input id="cfg-model" class="input mono" type="text" placeholder="inherit default model" />
                 </div>
-              </div>
-              <div class="field">
-                <label for="cfg-model">Model ID</label>
-                <input id="cfg-model" class="input mono" type="text" placeholder="inherit default model" />
-              </div>
-              <div class="form-grid">
-                <div class="field">
-                  <label for="cfg-skill">Skill Tag</label>
-                  <input id="cfg-skill" class="input mono" type="text" placeholder="inherit default skillTag" />
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="cfg-skill">Skill Tag</label>
+                    <input id="cfg-skill" class="input mono" type="text" placeholder="inherit default skillTag" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-notes">Notes</label>
+                    <input id="cfg-notes" class="input" type="text" placeholder="Optional label" />
+                  </div>
                 </div>
-                <div class="field">
-                  <label for="cfg-notes">Notes</label>
-                  <input id="cfg-notes" class="input" type="text" placeholder="Optional label" />
-                </div>
-              </div>
-              <button class="btn btn-primary" type="submit">Save Overrides</button>
-            </form>
+                <button class="btn btn-primary" type="submit">Save Overrides</button>
+              </form>
+            </div>
           </div>
 
           <div id="inspector-transcript" hidden>
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px">
-              <span class="muted" style="font-size: 12.5px">Most recent durable conversation entries</span>
-              <button id="btn-refresh-transcript" class="btn btn-sm" type="button">Refresh</button>
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px">
+              <span id="transcript-meta" class="muted mono" style="font-size: 11.5px">Recent entries</span>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap">
+                <button id="btn-transcript-all" class="btn btn-sm" type="button" hidden>Load All</button>
+                <button id="btn-download-json" class="btn btn-sm" type="button">Download JSON</button>
+                <button id="btn-download-jsonl" class="btn btn-sm" type="button">Download JSONL</button>
+                <button id="btn-refresh-transcript" class="btn btn-sm" type="button">Refresh</button>
+              </div>
             </div>
             <div id="transcript-entries" class="transcript-list"></div>
           </div>

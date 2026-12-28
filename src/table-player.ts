@@ -503,17 +503,92 @@ export class TablePlayer implements DurableObject {
 
     if (url.pathname === "/transcript" && request.method === "GET") {
       try {
-        const limitParam = Number(url.searchParams.get("limit") ?? "30");
-        const limit = Number.isInteger(limitParam) && limitParam >= 1 ? Math.min(limitParam, 100) : 30;
-        const page = await this.#root.entries({ order: "descending" }, limit, undefined, BACKGROUND_CONTEXT);
-        const entries = page.items
-          .slice()
-          .reverse()
-          .map((entry) => summarizeEntry(entry));
+        const all = url.searchParams.get("all") === "true" || url.searchParams.get("all") === "1";
+        const formatParam = (url.searchParams.get("format") ?? "").toLowerCase();
+        const format: "summary" | "raw" | "jsonl" =
+          formatParam === "jsonl"
+            ? "jsonl"
+            : formatParam === "raw" || url.searchParams.get("raw") === "true"
+              ? "raw"
+              : "summary";
+
+        const rawItems: Array<{
+          readonly id: unknown;
+          readonly kind: string;
+          readonly model?: readonly unknown[];
+          readonly data?: unknown;
+          readonly head?: unknown;
+          readonly byTaskId?: unknown;
+        }> = [];
+        let hasMore = false;
+
+        if (all) {
+          const maxTotal = 5_000;
+          let cursor: Parameters<Conversation["entries"]>[2] = undefined;
+          while (rawItems.length < maxTotal) {
+            const page = await this.#root.entries(
+              { order: "ascending" },
+              Math.min(100, maxTotal - rawItems.length),
+              cursor,
+              BACKGROUND_CONTEXT,
+            );
+            rawItems.push(...page.items);
+            if (!page.next || page.items.length === 0) {
+              break;
+            }
+            cursor = page.next;
+            if (rawItems.length >= maxTotal) {
+              hasMore = true;
+            }
+          }
+        } else {
+          const limitParam = Number(url.searchParams.get("limit") ?? "40");
+          const limit = Number.isInteger(limitParam) && limitParam >= 1 ? Math.min(limitParam, 200) : 40;
+          const page = await this.#root.entries({ order: "descending" }, limit, undefined, BACKGROUND_CONTEXT);
+          hasMore = Boolean(page.next);
+          rawItems.push(...page.items.slice().reverse());
+        }
+
+        const roomId = this.#resolvedConfig.roomId ?? null;
+        if (format === "jsonl") {
+          const lines = rawItems.map((entry) => JSON.stringify(entry)).join("\n");
+          const filename = `stonksclanker-${roomId ?? "table"}-transcript.jsonl`;
+          return new Response(lines ? `${lines}\n` : "", {
+            status: 200,
+            headers: {
+              "content-type": "application/x-ndjson; charset=utf-8",
+              "content-disposition": `attachment; filename="${filename}"`,
+            },
+          });
+        }
+
+        if (format === "raw") {
+          const agent = await this.#root.agent(BACKGROUND_CONTEXT);
+          const usage = await this.#harness.usage(BACKGROUND_CONTEXT);
+          return Response.json({
+            ok: true,
+            roomId,
+            conversation: this.#root.id,
+            exportedAt: new Date().toISOString(),
+            agent: {
+              model: agent.model ?? null,
+              thinkingLevel: agent.thinkingLevel,
+              skillTag: this.#resolvedConfig.skillTag,
+            },
+            usage,
+            count: rawItems.length,
+            hasMore,
+            entries: rawItems,
+          });
+        }
+
+        const entries = rawItems.map((entry) => summarizeEntry(entry));
         return Response.json({
           ok: true,
-          roomId: this.#resolvedConfig.roomId ?? null,
+          roomId,
           conversation: this.#root.id,
+          count: entries.length,
+          hasMore,
           entries,
         });
       } catch (error) {

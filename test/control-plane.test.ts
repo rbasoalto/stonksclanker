@@ -118,6 +118,15 @@ function createHarness(envOverrides: Partial<Env> = {}) {
         return Response.json({ ok: true, roomId, inboxCount: 0, mcpConnected: true });
       }
       if (url.pathname === "/transcript") {
+        if (url.searchParams.get("format") === "jsonl") {
+          return new Response('{"id":"1","kind":"pi.assistant"}\n', {
+            status: 200,
+            headers: {
+              "content-type": "application/x-ndjson; charset=utf-8",
+              "content-disposition": `attachment; filename="stonksclanker-${roomId}-transcript.jsonl"`,
+            },
+          });
+        }
         return Response.json({
           ok: true,
           roomId,
@@ -340,7 +349,7 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
     });
   });
 
-  it("detaches/abandons a room: removes enrollment, aborts DO, clears prequeue, and syncs webhook", async () => {
+  it("detaches a room into archived detached status (and purges row only when purge=true)", async () => {
     const h = createHarness();
     await h.router.handle(
       new Request("https://do/admin/rooms/room-a/attach", { method: "POST" }),
@@ -356,9 +365,11 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
       ok: true,
       roomId: "room-a",
       detached: true,
+      purged: false,
       prequeueCleared: { attempted: true, ok: true },
     });
-    expect(h.store.getRoom("room-a")).toBeUndefined();
+    // Row stays archived as "detached" so transcripts remain inspectable in UI
+    expect(h.store.getRoom("room-a")?.status).toBe("detached");
     expect(h.ensureIdentity).toHaveBeenCalledTimes(1);
     expect(h.mcpCalls.map((c) => c.name)).toContain("clear_prequeue");
     expect(h.tableRequests).toContainEqual(
@@ -366,13 +377,27 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
     );
     expect(h.getHooks()[0]?.enabled).toBe(false);
     expect(h.getHooks()[0]?.roomIds).toEqual([]);
+
+    // Explicit ?purge=true deletes the Control Plane row
+    const rPurge = await h.router.handle(
+      new Request("https://do/admin/rooms/room-a?purge=true", {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ clearPrequeue: false }),
+      }),
+    );
+    expect(rPurge.status).toBe(200);
+    expect(await rPurge.json()).toMatchObject({ ok: true, purged: true });
+    expect(h.store.getRoom("room-a")).toBeUndefined();
   });
 
-  it("merges local enrollment status with list_my_rooms in GET /admin/rooms", async () => {
+  it("merges local enrollment status with list_my_rooms and reconciles finished rooms in GET /admin/rooms", async () => {
     const h = createHarness();
-    h.store.upsertRoom("room-a", { status: "active", notes: "clanker table" });
+    await h.router.handle(new Request("https://do/admin/rooms/room-a/attach", { method: "POST" }));
+    await h.router.handle(new Request("https://do/admin/rooms/room-done/attach", { method: "POST" }));
     h.setSeatedRooms([
       { roomId: "room-a", name: "Clanker Table", status: "playing" },
+      { roomId: "room-done", name: "Finished Table", status: "finished" },
       { roomId: "room-b", name: "Manual Table", status: "playing" },
     ]);
 
@@ -380,9 +405,34 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
     expect(res.status).toBe(200);
     const data = (await res.json()) as {
       seated: Array<{ roomId: string; enrollment: { status: string } | null }>;
+      reconciledCompleted?: string[];
     };
+    expect(data.reconciledCompleted).toEqual(["room-done"]);
     expect(data.seated.find((r) => r.roomId === "room-a")?.enrollment?.status).toBe("active");
+    expect(data.seated.find((r) => r.roomId === "room-done")?.enrollment?.status).toBe("completed");
     expect(data.seated.find((r) => r.roomId === "room-b")?.enrollment).toBeNull();
+    expect(h.getHooks()[0]?.roomIds).toEqual(["room-a"]);
+  });
+
+  it("auto-completes finished rooms during handleAlarm() and disarms the 2-min poll alarm", async () => {
+    const h = createHarness({ POLL_INTERVAL_MS: "120000" });
+    await h.router.handle(new Request("https://do/admin/rooms/room-a/attach", { method: "POST" }));
+    expect(h.getAlarm()).toBe(h.now() + 120_000);
+    expect(h.getHooks()[0]?.enabled).toBe(true);
+
+    // Match finishes on La Bolsa without delivering a match_completed webhook
+    h.setSeatedRooms([{ roomId: "room-a", name: "Done Match", status: "finished" }]);
+    h.mcpCalls.length = 0;
+
+    h.advanceTime(120_000);
+    await h.router.handleAlarm();
+
+    expect(h.store.getRoom("room-a")?.status).toBe("completed");
+    expect(h.getAlarm()).toBeNull();
+    expect(h.getHooks()[0]?.enabled).toBe(false);
+    expect(h.getHooks()[0]?.roomIds).toEqual([]);
+    // Skipped poll_action_items since 0 active rooms remained after reconciliation
+    expect(h.mcpCalls.map((c) => c.name)).not.toContain("poll_action_items");
   });
 
   it("arms the DO alarm only while active rooms exist and deletes it when idle", async () => {
@@ -461,7 +511,7 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
     expect(h.getAlarm()).toBeNull();
   });
 
-  it("forwards GET /admin/rooms/:roomId/transcript with limit to the TablePlayer DO", async () => {
+  it("forwards GET /admin/rooms/:roomId/transcript including JSONL downloads to the TablePlayer DO", async () => {
     const h = createHarness();
     const res = await h.router.handle(
       new Request("https://do/admin/rooms/room-a/transcript?limit=15", { method: "GET" }),
@@ -472,8 +522,13 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
       roomId: "room-a",
       entries: [{ id: "1", role: "assistant", text: "Simulated turn" }],
     });
-    expect(h.tableRequests).toContainEqual(
-      expect.objectContaining({ roomId: "room-a", method: "GET", path: "/transcript" }),
+
+    const jsonlRes = await h.router.handle(
+      new Request("https://do/admin/rooms/room-a/transcript?all=true&format=jsonl", { method: "GET" }),
     );
+    expect(jsonlRes.status).toBe(200);
+    expect(jsonlRes.headers.get("content-type")).toContain("application/x-ndjson");
+    expect(jsonlRes.headers.get("content-disposition")).toContain("stonksclanker-room-a-transcript.jsonl");
+    expect(await jsonlRes.text()).toBe('{"id":"1","kind":"pi.assistant"}\n');
   });
 });
