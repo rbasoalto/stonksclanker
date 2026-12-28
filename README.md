@@ -35,6 +35,11 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
   - Connects to La Bolsa MCP via `@earendil-works/pi-mcp`, enforces runtime `agentIdentity`, and loads
     `skills/labolsa-play-turn/SKILL.md` + `skills/labolsa-strategy/SKILL.md` into a deterministic,
     prompt-cache-friendly system prompt (`npm run sync-skills` generates `src/skills.generated.ts`).
+  - Installs `@earendil-works/pi-durable/codemode` backed by `@earendil-works/pi-codemode/cloudflare`'s
+    inline QuickJS WebAssembly sandbox (`32 MiB` heap cap, `100,000` interrupt-poll CPU cap, `60s`
+    timeout, `models: false`), letting each table run JavaScript simulations, 68-card counting,
+    batched `simulate_turn` comparisons, and endgame deal enumeration durably without deploying a
+    separate sandbox Worker.
 
 ## Admin API (`Authorization: Bearer $ADMIN_TOKEN`)
 

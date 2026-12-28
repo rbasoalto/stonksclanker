@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parsePollIntervalMs, parseThinkingLevel } from "../src/env.js";
 import { runtimeSection } from "../src/prompt.js";
-import { eventPrompt, pollFingerprint, shouldWakeForWebhook } from "../src/table-player.js";
+import { eventPrompt, pollFingerprint, shouldWakeForWebhook, summarizeEntry } from "../src/table-helpers.js";
 import type { LaBolsaWebhookEvent } from "../src/webhook.js";
 
 function makeEvent(kind: string): LaBolsaWebhookEvent {
@@ -75,4 +75,36 @@ describe("prompt and agent helpers", () => {
     expect(prompt).toContain("receivedAt=2026-12-26T11:00:00.000Z");
     expect(prompt).toContain("settle-crashes");
   });
+
+  it("extracts nestedCalls from codemode tool result details in summarizeEntry", () => {
+    const summary = summarizeEntry({
+      id: "entry_9",
+      kind: "toolResult",
+      model: [
+        {
+          role: "toolResult",
+          toolName: "codemode",
+          timestamp: 1_700_000_000_000,
+          isError: false,
+          content: [{ type: "text", text: "best=c_b:22600" }],
+          details: {
+            calls: [
+              { id: 1, name: "simulate_turn", args: "{\"cardId\":\"c_a\"}", status: "ok", durationMs: 42 },
+              { id: 2, name: "simulate_turn", args: "{\"cardId\":\"c_b\"}", status: "error", error: "bad trade" },
+            ],
+          },
+        },
+      ],
+    });
+    expect(summary).toMatchObject({
+      id: "entry_9",
+      toolName: "codemode",
+      text: "best=c_b:22600",
+      nestedCalls: [
+        { name: "simulate_turn", args: "{\"cardId\":\"c_a\"}", status: "ok", durationMs: 42 },
+        { name: "simulate_turn", args: "{\"cardId\":\"c_b\"}", status: "error", error: "bad trade" },
+      ],
+    });
+  });
 });
+

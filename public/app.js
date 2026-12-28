@@ -597,7 +597,19 @@ async function loadTranscript(roomId, { all = false } = {}) {
     .map((e) => {
       const label = e.toolName ? `tool:${e.toolName}` : e.role || e.kind;
       const toolCallsHtml = (e.toolCalls || [])
-        .map((tc) => `<div class="tool-call-chip">${esc(tc.name)}(${esc(JSON.stringify(tc.arguments))})</div>`)
+        .map((tc) => {
+          if (tc.name === "codemode" && tc.arguments && typeof tc.arguments.code === "string") {
+            return `<div class="tool-call-chip">codemode:\n${esc(tc.arguments.code)}</div>`;
+          }
+          return `<div class="tool-call-chip">${esc(tc.name)}(${esc(JSON.stringify(tc.arguments))})</div>`;
+        })
+        .join("");
+      const nestedCallsHtml = (e.nestedCalls || [])
+        .map((nc) => {
+          const meta = nc.durationMs !== undefined ? `${nc.status}, ${nc.durationMs}ms` : nc.status;
+          const err = nc.error ? ` — ${nc.error}` : "";
+          return `<div class="tool-call-chip">↳ ${esc(nc.name)}(${esc(nc.args || "")}) [${esc(meta)}]${esc(err)}</div>`;
+        })
         .join("");
       return `
         <article class="entry-item${e.isError ? " is-error" : ""}">
@@ -608,6 +620,7 @@ async function loadTranscript(roomId, { all = false } = {}) {
           ${e.thinking ? `<div class="entry-thinking">${esc(e.thinking)}</div>` : ""}
           ${e.text ? `<p class="entry-text">${esc(e.text)}</p>` : ""}
           ${toolCallsHtml ? `<div class="entry-tools">${toolCallsHtml}</div>` : ""}
+          ${nestedCallsHtml ? `<div class="entry-tools">${nestedCallsHtml}</div>` : ""}
         </article>`;
     })
     .join("");
