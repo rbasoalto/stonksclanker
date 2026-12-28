@@ -1,7 +1,7 @@
 import { BolsaControlPlane } from "./control-plane.js";
 import type { Env } from "./env.js";
 import { TablePlayer } from "./table-player.js";
-import { parseWebhookEvent, verifyStandardWebhook } from "./webhook.js";
+import { verifyStandardWebhook } from "./webhook.js";
 
 export { BolsaControlPlane, TablePlayer };
 
@@ -48,14 +48,11 @@ export default {
       const rawBody = await request.text();
       const valid = await verifyStandardWebhook(rawBody, request.headers, env.WEBHOOK_SECRET);
       if (!valid) return json({ error: "invalid webhook signature" }, { status: 401 });
-      let body: unknown;
       try {
-        body = JSON.parse(rawBody);
+        JSON.parse(rawBody);
       } catch {
         return json({ error: "invalid json" }, { status: 400 });
       }
-      const parsed = parseWebhookEvent(body);
-      if (!parsed) return json({ error: "invalid webhook payload" }, { status: 400 });
 
       const headers = new Headers({ "content-type": "application/json" });
       const webhookId = request.headers.get("webhook-id");
@@ -66,7 +63,7 @@ export default {
         new Request("https://do/webhook", {
           method: "POST",
           headers,
-          body: JSON.stringify(parsed),
+          body: rawBody,
         }),
       );
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseWebhookEvent, verifyStandardWebhook } from "../src/webhook.js";
+import { isTestWebhookPayload, parseWebhookEvent, verifyStandardWebhook } from "../src/webhook.js";
 
 async function sign(secret: string, id: string, ts: string, body: string): Promise<string> {
   const keyBytes = Uint8Array.from(atob(secret.replace(/^whsec_/, "")), (c) => c.charCodeAt(0));
@@ -86,4 +86,56 @@ describe("Standard Webhooks verification", () => {
     expect(parseWebhookEvent({ event: { nope: true } })).toBeUndefined();
     expect(parseWebhookEvent({ nope: true })).toBeUndefined();
   });
+
+  it("parses Standard Webhooks { type, timestamp, data } envelopes and falls back to webhook-id", () => {
+    const wrapped = parseWebhookEvent(
+      {
+        type: "labolsa.your_turn",
+        timestamp: "2026-12-28T21:00:00.000Z",
+        data: {
+          roomId: "room-std",
+          revision: 9,
+          summary: "It is your turn",
+        },
+      },
+      "msg_abc123",
+    );
+    expect(wrapped?.event).toMatchObject({
+      roomId: "room-std",
+      kind: "your_turn",
+      seq: 9,
+      eventId: "msg_abc123",
+      summary: "It is your turn",
+    });
+
+    const nested = parseWebhookEvent({
+      type: "your_turn",
+      data: {
+        protocolVersion: 1,
+        offHours: true,
+        event: {
+          roomId: "room-nested",
+          kind: "settlement_required",
+          eventId: "evt_99",
+          seq: 12,
+        },
+      },
+    });
+    expect(nested?.offHours).toBe(true);
+    expect(nested?.event).toMatchObject({
+      roomId: "room-nested",
+      kind: "settlement_required",
+      eventId: "evt_99",
+      seq: 12,
+    });
+  });
+
+  it("identifies synthetic test_hook ping payloads", () => {
+    expect(isTestWebhookPayload({ type: "hook.test", timestamp: "2026-12-28T00:00:00Z", data: {} })).toBe(true);
+    expect(isTestWebhookPayload({ protocolVersion: 1, event: { kind: "hook_test" } })).toBe(true);
+    expect(isTestWebhookPayload({ test: true, hookId: "h1" })).toBe(true);
+    expect(isTestWebhookPayload({ type: "labolsa.test", data: { ping: true } })).toBe(true);
+    expect(isTestWebhookPayload({ protocolVersion: 1, event: { kind: "your_turn", roomId: "r1" } })).toBe(false);
+  });
 });
+

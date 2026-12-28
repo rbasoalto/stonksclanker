@@ -579,5 +579,55 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
       }),
     );
   });
+
+  it("acknowledges test_hook pings and unrecognized verified webhooks with 200 and records lastDelivery", async () => {
+    const h = createHarness();
+
+    const testRes = await h.router.handle(
+      new Request("https://do/webhook", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-webhook-delivery-id": "msg_test_1",
+        },
+        body: JSON.stringify({ type: "hook.test", timestamp: "2026-12-28T21:23:44Z", data: { hookId: "h1" } }),
+      }),
+    );
+    expect(testRes.status).toBe(200);
+    expect(await testRes.json()).toEqual({ ok: true, action: "test" });
+    expect(h.tableRequests).toHaveLength(0);
+
+    const statusAfterTest = (await (
+      await h.router.handle(new Request("https://do/admin/status", { method: "GET" }))
+    ).json()) as { webhook: { lastDelivery: { action: string; deliveryId: string; kind: string } } };
+    expect(statusAfterTest.webhook.lastDelivery).toMatchObject({
+      action: "test",
+      deliveryId: "msg_test_1",
+      kind: "test",
+    });
+
+    const unknownRes = await h.router.handle(
+      new Request("https://do/webhook", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-webhook-delivery-id": "msg_unknown_2",
+        },
+        body: JSON.stringify({ unexpected: "shape" }),
+      }),
+    );
+    expect(unknownRes.status).toBe(200);
+    expect(await unknownRes.json()).toEqual({ ok: true, action: "unrecognized" });
+
+    const statusAfterUnknown = (await (
+      await h.router.handle(new Request("https://do/admin/status", { method: "GET" }))
+    ).json()) as { webhook: { lastDelivery: { action: string; deliveryId: string; summary: { keys: string[] } } } };
+    expect(statusAfterUnknown.webhook.lastDelivery).toMatchObject({
+      action: "unrecognized",
+      deliveryId: "msg_unknown_2",
+      summary: { keys: ["unexpected"] },
+    });
+  });
 });
+
 

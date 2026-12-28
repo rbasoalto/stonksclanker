@@ -21,6 +21,15 @@ export interface WebhookSettings {
   lastSyncError: string | null;
 }
 
+export interface LastWebhookDelivery {
+  receivedAt: number;
+  action: string;
+  deliveryId: string | null;
+  kind: string | null;
+  roomId: string | null;
+  summary: Record<string, unknown> | null;
+}
+
 export interface SqlExecLike {
   exec<T extends Record<string, unknown> = Record<string, unknown>>(
     query: string,
@@ -107,6 +116,17 @@ export class EnrollmentStore {
         hook_name TEXT,
         last_synced_at INTEGER,
         last_sync_error TEXT
+      )
+    `);
+    this.#sql.exec(`
+      CREATE TABLE IF NOT EXISTS control_plane_last_webhook (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        received_at INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        delivery_id TEXT,
+        kind TEXT,
+        room_id TEXT,
+        summary_json TEXT
       )
     `);
   }
@@ -281,4 +301,58 @@ export class EnrollmentStore {
     );
     return next;
   }
+
+  recordWebhookDelivery(delivery: LastWebhookDelivery): void {
+    this.#sql.exec(
+      `INSERT INTO control_plane_last_webhook (id, received_at, action, delivery_id, kind, room_id, summary_json)
+       VALUES (1, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         received_at = excluded.received_at,
+         action = excluded.action,
+         delivery_id = excluded.delivery_id,
+         kind = excluded.kind,
+         room_id = excluded.room_id,
+         summary_json = excluded.summary_json`,
+      delivery.receivedAt,
+      delivery.action,
+      delivery.deliveryId,
+      delivery.kind,
+      delivery.roomId,
+      delivery.summary ? JSON.stringify(delivery.summary) : null,
+    );
+  }
+
+  getLastWebhookDelivery(): LastWebhookDelivery | null {
+    const rows = this.#sql
+      .exec<{
+        received_at: number;
+        action: string;
+        delivery_id: string | null;
+        kind: string | null;
+        room_id: string | null;
+        summary_json: string | null;
+      }>(
+        "SELECT received_at, action, delivery_id, kind, room_id, summary_json FROM control_plane_last_webhook WHERE id = 1",
+      )
+      .toArray();
+    const row = rows[0];
+    if (!row) return null;
+    let summary: Record<string, unknown> | null = null;
+    if (row.summary_json) {
+      try {
+        summary = JSON.parse(row.summary_json) as Record<string, unknown>;
+      } catch {
+        summary = null;
+      }
+    }
+    return {
+      receivedAt: row.received_at,
+      action: row.action,
+      deliveryId: row.delivery_id,
+      kind: row.kind,
+      roomId: row.room_id,
+      summary,
+    };
+  }
 }
+
