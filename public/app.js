@@ -69,6 +69,75 @@ function shortId(id) {
   return `${id.slice(0, 8)}…${id.slice(-4)}`;
 }
 
+function formatTokens(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num) || num <= 0) return "0";
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+  if (num >= 10_000) return `${Math.round(num / 1_000)}k`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`;
+  return String(Math.round(num));
+}
+
+function summarizeUsage(usage) {
+  if (!usage || typeof usage !== "object") return null;
+  let input = 0;
+  let output = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  let totalTokens = 0;
+  let costTotal = 0;
+  let hasCost = false;
+  let hasTokens = false;
+
+  if (usage.models && typeof usage.models === "object") {
+    for (const m of Object.values(usage.models)) {
+      if (!m || typeof m !== "object") continue;
+      if (typeof m.input === "number") { input += m.input; hasTokens = true; }
+      if (typeof m.output === "number") { output += m.output; hasTokens = true; }
+      if (typeof m.cacheRead === "number") { cacheRead += m.cacheRead; hasTokens = true; }
+      if (typeof m.cacheWrite === "number") { cacheWrite += m.cacheWrite; hasTokens = true; }
+      if (typeof m.cacheWrite1h === "number") { cacheWrite += m.cacheWrite1h; hasTokens = true; }
+      if (typeof m.totalTokens === "number") { totalTokens += m.totalTokens; hasTokens = true; }
+      if (typeof m.cost?.total === "number") { costTotal += m.cost.total; hasCost = true; }
+    }
+  }
+  if (usage.tools && typeof usage.tools === "object") {
+    for (const t of Object.values(usage.tools)) {
+      if (t && typeof t === "object" && typeof t.cost?.total === "number") {
+        costTotal += t.cost.total;
+        hasCost = true;
+      }
+    }
+  }
+  // Fallback for flat usage objects
+  if (!hasCost && !hasTokens) {
+    const flatCost = usage.totalCost ?? usage.cost?.total;
+    if (typeof flatCost === "number") { costTotal = flatCost; hasCost = true; }
+    if (typeof usage.input === "number") { input = usage.input; hasTokens = true; }
+    if (typeof usage.output === "number") { output = usage.output; hasTokens = true; }
+    if (typeof usage.cacheRead === "number") { cacheRead = usage.cacheRead; hasTokens = true; }
+    if (typeof usage.totalTokens === "number") { totalTokens = usage.totalTokens; hasTokens = true; }
+  }
+  if (!hasCost && !hasTokens) return null;
+  if (!totalTokens) totalTokens = input + output + cacheRead + cacheWrite;
+  const totalInput = input + cacheRead + cacheWrite;
+  const cacheHitPct = totalInput > 0 ? Math.round((cacheRead / totalInput) * 100) : 0;
+  return { input, output, cacheRead, cacheWrite, totalTokens, costTotal, hasCost, hasTokens, cacheHitPct };
+}
+
+function formatUsageSummary(usage) {
+  const s = summarizeUsage(usage);
+  if (!s || (s.totalTokens === 0 && s.costTotal === 0)) return "—";
+  const parts = [];
+  if (s.hasCost) parts.push(`$${s.costTotal.toFixed(4)}`);
+  if (s.hasTokens && s.totalTokens > 0) {
+    const tokenBits = [`${formatTokens(s.input)} in`, `${formatTokens(s.output)} out`];
+    if (s.cacheRead > 0) tokenBits.push(`${formatTokens(s.cacheRead)} cached (${s.cacheHitPct}%)`);
+    parts.push(tokenBits.join(" / "));
+  }
+  return parts.join(" · ") || "—";
+}
+
 async function api(path, options = {}) {
   const url = `${state.baseUrl}${path}`;
   const headers = {
@@ -302,8 +371,14 @@ function renderTables() {
         ? `<a class="room-name" href="${esc(r.deepLinkUrl)}" target="_blank" rel="noopener">${esc(r.name)}</a>`
         : `<span class="room-name">${esc(r.name)}</span>`;
 
-      const modelLine = enr?.overrides?.modelId || enr?.overrides?.thinkingLevel
-        ? `<span class="mono muted" style="font-size:11px">${esc(enr.overrides.thinkingLevel || "default")} · ${esc(enr.overrides.modelId ? enr.overrides.modelId.split("/").pop() : "default")}</span>`
+      const liveSpend = summarizeUsage(r.liveTable?.usage);
+      const spendChip = liveSpend && liveSpend.hasCost && liveSpend.costTotal > 0 ? `$${liveSpend.costTotal.toFixed(4)}` : "";
+      const modelParts = [];
+      if (enr?.overrides?.thinkingLevel) modelParts.push(enr.overrides.thinkingLevel);
+      if (enr?.overrides?.modelId) modelParts.push(enr.overrides.modelId.split("/").pop());
+      if (spendChip) modelParts.push(spendChip);
+      const modelLine = modelParts.length > 0
+        ? `<span class="mono muted" style="font-size:11px">${esc(modelParts.join(" · "))}</span>`
         : "";
 
       const actions = [];
@@ -564,8 +639,7 @@ async function refreshInspector(populateForm) {
 
   const enr = data.enrolled;
   const tbl = data.table || {};
-  const usage = tbl.usage || {};
-  const totalCost = usage.totalCost ?? usage.cost?.total;
+  const usageLabel = formatUsageSummary(tbl.usage);
 
   const actions = [];
   const isArchived = !enr || enr.status === "completed" || enr.status === "detached";
@@ -595,7 +669,7 @@ async function refreshInspector(populateForm) {
     ["Run State", tbl.live?.run ? `Running (turn ${tbl.live.run.turns ?? 0})` : tbl.live?.runFailure ? `Failed: ${tbl.live.runFailure.reason}` : "Idle"],
     ["Inbox Queue", String(tbl.inboxCount ?? 0)],
     ["Last Event", enr?.lastEventKind ? `${enr.lastEventKind} (${formatRelative(enr.lastEventAt)})` : "None yet"],
-    ["Usage / Cost", totalCost !== undefined ? `$${Number(totalCost).toFixed(4)}` : usage.input !== undefined ? `${usage.input} in / ${usage.output ?? 0} out` : "—"],
+    ["Usage / Cost", usageLabel],
   ];
 
   $("inspector-kv").innerHTML = kvs

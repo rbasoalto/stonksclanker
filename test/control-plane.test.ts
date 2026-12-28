@@ -627,6 +627,39 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
       deliveryId: "msg_unknown_2",
       summary: { keys: ["unexpected"] },
     });
+
+    // Live La Bolsa schemaVersion 1 envelope routes cleanly to the enrolled room
+    await h.router.handle(new Request("https://do/admin/rooms/room-live/attach", { method: "POST" }));
+    h.tableRequests.length = 0;
+
+    const liveRes = await h.router.handle(
+      new Request("https://do/webhook", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-webhook-delivery-id": "msg_live_3",
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          eventId: "evt_live_3",
+          event: "your_turn",
+          timestamp: 1798496532754,
+          test: false,
+          includePrivateHand: false,
+          room: { roomId: "room-live", roomName: "Live Room" },
+          actionRequired: true,
+          offHours: false,
+          clock: null,
+          payload: {},
+        }),
+      }),
+    );
+    expect(liveRes.status).toBe(202);
+    expect(h.tableRequests).toHaveLength(1);
+    expect(h.tableRequests[0]).toMatchObject({
+      roomId: "room-live",
+      path: "/webhook",
+    });
   });
 });
 

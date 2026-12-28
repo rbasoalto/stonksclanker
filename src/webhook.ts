@@ -132,8 +132,10 @@ export function isTestWebhookPayload(body: unknown): boolean {
     root.kind,
     root.type,
     root.eventType,
+    typeof root.event === "string" ? root.event : undefined,
     data?.kind,
     data?.type,
+    typeof data?.event === "string" ? data.event : undefined,
     event?.kind,
     event?.type,
   ];
@@ -152,19 +154,24 @@ export function parseWebhookEvent(
 
   const data = asRecord(root.data);
   // Support:
-  // 1) { protocolVersion, event: { roomId, kind, ... }, offHours, clock }
-  // 2) Standard Webhooks { type, timestamp, data: { event: {...} } | { roomId, ... } }
-  // 3) Flat { roomId, kind, ... }
-  const envelope = data && asRecord(data.event) ? data : root;
+  // 1) La Bolsa schemaVersion 1: { schemaVersion: 1, event: "your_turn", eventId, timestamp, room: { roomId, roomName }, offHours, clock, payload }
+  // 2) Nested event object: { protocolVersion: 1, event: { roomId, kind, ... }, offHours, clock }
+  // 3) Standard Webhooks { type, timestamp, data: { event: {...} | "..." , room?: { roomId }, ... } }
+  // 4) Flat { roomId, kind, ... }
+  const envelope = data && (asRecord(data.event) || asRecord(data.room)) ? data : root;
   const rawEvent =
     asRecord(envelope.event) ??
     (data && !asRecord(data.event) ? data : undefined) ??
     root;
+  const room = asRecord(envelope.room) ?? asRecord(root.room) ?? asRecord(rawEvent.room);
+  const payloadObj = asRecord(rawEvent.payload) ?? asRecord(envelope.payload) ?? asRecord(root.payload) ?? {};
 
-  const roomId = pickString(rawEvent.roomId, data?.roomId, root.roomId);
+  const roomId = pickString(rawEvent.roomId, room?.roomId, data?.roomId, root.roomId);
   const kind =
     normalizeEventKind(rawEvent.kind) ??
     normalizeEventKind(rawEvent.type) ??
+    (typeof envelope.event === "string" ? normalizeEventKind(envelope.event) : undefined) ??
+    (typeof root.event === "string" ? normalizeEventKind(root.event) : undefined) ??
     normalizeEventKind(data?.kind) ??
     normalizeEventKind(data?.type) ??
     normalizeEventKind(root.kind) ??
@@ -172,17 +179,44 @@ export function parseWebhookEvent(
 
   if (!roomId || !kind) return undefined;
 
+  const seq =
+    pickNumber(
+      rawEvent.seq,
+      rawEvent.revision,
+      payloadObj.seq,
+      payloadObj.revision,
+      data?.seq,
+      root.seq,
+      root.revision,
+    ) ?? 0;
   const eventId =
     pickString(rawEvent.eventId, rawEvent.id, data?.eventId, root.eventId, root.id, fallbackEventId) ??
-    `${roomId}:${kind}:${pickNumber(rawEvent.seq, rawEvent.revision, 0) ?? 0}`;
-  const seq = pickNumber(rawEvent.seq, rawEvent.revision, data?.seq, root.seq) ?? 0;
-  const atMs = pickNumber(rawEvent.atMs, data?.atMs, root.atMs) ?? Date.now();
-  const summary = pickString(rawEvent.summary, data?.summary, root.summary) ?? "";
-  const actorPlayerId = typeof rawEvent.actorPlayerId === "string" ? rawEvent.actorPlayerId : null;
-  const actorName = typeof rawEvent.actorName === "string" ? rawEvent.actorName : null;
-  const automated = rawEvent.automated === true;
-  const payload = asRecord(rawEvent.payload) ?? {};
-  const protocolVersion = pickNumber(envelope.protocolVersion, root.protocolVersion);
+    `${roomId}:${kind}:${seq}`;
+  const atMs =
+    pickNumber(
+      rawEvent.atMs,
+      rawEvent.timestamp,
+      envelope.timestamp,
+      data?.atMs,
+      data?.timestamp,
+      root.atMs,
+      root.timestamp,
+    ) ?? Date.now();
+  const roomName = pickString(room?.roomName, room?.name);
+  const summary =
+    pickString(rawEvent.summary, payloadObj.summary, data?.summary, root.summary) ??
+    (roomName ? `${kind} in ${roomName}` : "");
+  const actorPlayerId =
+    pickString(rawEvent.actorPlayerId, payloadObj.actorPlayerId) ?? null;
+  const actorName =
+    pickString(rawEvent.actorName, payloadObj.actorName) ?? null;
+  const automated = rawEvent.automated === true || payloadObj.automated === true;
+  const protocolVersion = pickNumber(
+    envelope.protocolVersion,
+    envelope.schemaVersion,
+    root.protocolVersion,
+    root.schemaVersion,
+  );
   const offHours =
     typeof envelope.offHours === "boolean"
       ? envelope.offHours
@@ -203,7 +237,7 @@ export function parseWebhookEvent(
       actorName,
       automated,
       summary,
-      payload,
+      payload: payloadObj,
     },
     ...(offHours !== undefined ? { offHours } : {}),
     ...(clock ? { clock } : {}),
