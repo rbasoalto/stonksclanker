@@ -12,7 +12,8 @@
     "pretypecheck": "npm run sync-skills",
     "typecheck": "tsc --noEmit",
     "pretest": "npm run sync-skills",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check": "npm run sync-skills && node --check public/app.js && tsc --noEmit && vitest run"
   },
   "dependencies": {
     "@earendil-works/chord": "1.12.0",
