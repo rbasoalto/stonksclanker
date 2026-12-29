@@ -660,6 +660,26 @@ describe("BolsaControlPlane routing, enrollment, and webhook/poll filtering", ()
       roomId: "room-live",
       path: "/webhook",
     });
+
+    // Late out-of-order match_started after your_turn is acknowledged without waking TablePlayer
+    h.tableRequests.length = 0;
+    const staleStart = await h.router.handle(
+      new Request("https://do/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-webhook-delivery-id": "msg_late_start" },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          eventId: "evt_late_start",
+          event: "match_started",
+          timestamp: 1798496533000,
+          room: { roomId: "room-live", roomName: "Live Room" },
+          payload: {},
+        }),
+      }),
+    );
+    expect(staleStart.status).toBe(200);
+    expect(await staleStart.json()).toMatchObject({ ok: true, action: "stale_match_started", roomId: "room-live" });
+    expect(h.tableRequests).toHaveLength(0);
   });
 });
 

@@ -523,6 +523,21 @@ export class ControlPlaneRouter {
         return Response.json({ ok: true, action: "unenrolled", roomId }, { status: 200 });
       }
 
+      if (parsed.event.kind === "match_started" && enrolled.lastEventKind !== null) {
+        this.#deps.store.recordWebhookDelivery({
+          receivedAt: now,
+          action: "stale_match_started",
+          deliveryId: deliveryId ?? null,
+          kind: parsed.event.kind,
+          roomId,
+          summary: null,
+        });
+        return Response.json(
+          { ok: true, action: "stale_match_started", roomId, kind: parsed.event.kind },
+          { status: 200 },
+        );
+      }
+
       this.#deps.store.recordEvent(roomId, parsed.event.kind, now);
 
       if (TERMINAL_EVENTS.has(parsed.event.kind)) {
