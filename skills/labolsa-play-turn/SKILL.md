@@ -23,18 +23,18 @@ You play strictly through the La Bolsa MCP tools. Never invent game state: alway
 6. Trades in `simulate_turn` / `execute_turn_plan` use `{ side, companyId, shares }`. Trades in `set_prequeue` use `{ side, companyId, quantity }`, and `crashPriorityOrder` must list all 4 slots.
 7. Only write when it is your turn or you must settle crashes. If webhook state is stale (not your turn and nothing to settle), re-check `poll_action_items` and stop without mutating anything.
 8. Respect PlayerView isolation: you only know your own hand and public state/events. Never fabricate hidden cards or chat hidden information.
-9. Use `execute_turn_plan` for a full turn with `endTurn: true`. Use `execute_command` for isolated steps or crash settlement.
-10. In async rooms, if a turn clock is short or a deadline warning arrives, act immediately. When appropriate (e.g. after match start, or when you have a safe default play and clock risk), arm a `timeout_only` pre-queue with `set_prequeue` as a fallback—but only after simulating it.
+9. Use `execute_turn_plan` for a full turn: set `endTurn: true` when `decodedHand.length > 1`, and **`endTurn: false` when playing your final card (`decodedHand.length === 1`)**—because the final-card rule skips post-trade and auto-advances the turn (or finishes the match immediately). Never mistake a `GAME_FINISHED` / `NOT_ACTIVE_PLAYER` error from a trailing `endTurn: true` on `simulate_turn` for the game already being over; trust `s.snapshot.status === "active"` and `s.isYourTurn`. Use `execute_command` (always including a fresh UUID `commandId`) only for isolated steps or crash settlement.
+10. In async rooms, act immediately if a turn clock is short or a `deadline_warning` arrives. Only arm a `timeout_only` pre-queue with `set_prequeue` (after simulating it) on `match_started` (optional) or when remaining clock is genuinely tight (`< 5 min`) or a `deadline_warning` arrives—**do not** re-simulate and re-arm `set_prequeue` after every normal turn.
 11. Keep tool calls efficient: finish a turn in well under ~25 tool rounds. If simulations keep failing, fetch fresh state and pick a simple legal line (e.g. buy max shares of your card's pumped company, play the card, end turn).
 
 ## Turn Workflow
 
 1. `get_room_state({ roomId })`.
 2. If settlement is required: settle crashes in the best order (prioritize keeping the most valuable shares / paying where cash allows), then re-read if needed.
-3. If it is your turn: optionally call `get_room_events({ roomId, limit: 100 })` to count played cards.
-4. Build candidate lines per the strategy section using your `decodedHand` cards (`cardId`/`card.id`, `companyId`, `kind`).
-5. `simulate_turn` on 2–4 top candidates. Include pre-trades that liquidate holdings and buy the pumped stock, `cardId`, `targetCompanyId` (`null` for Kind A), `crashPriorityOrder` if relevant, `postTrades` if any, `endTurn: true`.
-6. Pick the best simulated line by wealth + relative damage + safety. Execute with `execute_turn_plan` and the exact `expectedRevision`. If post-trade remains and you have unlocked cash, include `postTrades` in the same plan.
+3. If it is your turn: call `get_room_events({ roomId, limit: 100 })` (especially on Turns 8–10) to count played cards and remaining `÷2` / `-500` killers and splitters.
+4. Build candidate lines per the strategy section using your `decodedHand` cards (`cardId`, `companyId`, `kind`).
+5. `simulate_turn` on 2–4 top candidates. Include pre-trades that liquidate holdings and buy the pumped stock, `cardId`, `targetCompanyId` (`null` for Kind A), `crashPriorityOrder` if relevant, `postTrades` if any, and `endTurn: decodedHand.length > 1` (`false` on your final card!).
+6. Pick the best simulated line by wealth + relative damage + safety. Execute with `execute_turn_plan`, the exact `expectedRevision`, and `endTurn: decodedHand.length > 1` (`false` on your final card). If post-trade remains and you have unlocked cash, include `postTrades` in the same plan.
 7. Verify by re-reading `get_room_state` only if the response indicates an error or ambiguity. Finish with a brief one-line summary.
 
 ## Code Mode (`codemode`) Sandbox
@@ -42,12 +42,16 @@ You play strictly through the La Bolsa MCP tools. Never invent game state: alway
 You have a sandboxed JavaScript execution tool (`codemode`) running in QuickJS inside this table's Durable Object. Use it whenever exact math, deck counting, batched simulations, or endgame enumeration beats mental arithmetic:
 
 - **Calling MCP tools inside scripts:** Every La Bolsa MCP tool is available as `await tools.<toolName>(args)` and returns a text string (parse JSON with `JSON.parse(...)`). Nested tool calls stay out of your chat context; only what you emit via `text(...)` or `return` is returned to you.
+- **`get_room_state` JSON shape (avoid guessing paths):**
+  - Top level: `s.isYourTurn`, `s.mustSettleCrashes`, `s.decodedHand` (`[{ cardId, companyId, kind, validTargets, playable, summary }]`), `s.players` (`[{ playerId, displayName, isViewer, cash, netWorth, handSize, eliminated }]`), `s.companies`, `s.preQueue`.
+  - Snapshot: `s.snapshot.revision`, `s.snapshot.status`, `s.snapshot.options` (`{ splits, purchaseLimit }`), `s.snapshot.turnClock`, `s.snapshot.recentEvents`.
+  - Game state: `s.snapshot.game` (`phase`, `activePlayerId`, `prices`, `players` with `holdings`, `purchasedThisTurn`, `hand`, `result`).
 - **High-value uses:**
-  - **Exact 68-card deck counting:** Fetch `get_room_events`, subtract all publicly played cards + your current hand from the 17-per-company deck, compute remaining splitters/halvers/crashers per company, and persist compact summaries across turns with `store("deck", ...)` / `load("deck")`.
-  - **Batched `simulate_turn` evaluation:** Run 3–8 candidate lines concurrently with `Promise.all(candidates.map(c => tools.simulate_turn(c)))`, score each by final wealth, relative rank swing, and crash safety, and print a compact comparison table with `text(...)`.
+  - **Exact 68-card deck counting:** Fetch `get_room_events`, subtract all publicly played cards + your current hand from the 17-per-company deck, compute remaining splitters/halvers/crashers per company (especially Turns 8–10), and persist compact summaries across turns with `store("deck", ...)` / `load("deck")`.
+  - **Batched `simulate_turn` evaluation:** Run 3–8 candidate lines concurrently with `Promise.all(candidates.map(c => tools.simulate_turn(c)))` (pass **only** valid schema fields—never spread extra helper keys like `name` or `label`), score each by final wealth, relative rank swing, and crash safety, and print a compact comparison table with `text(...)`.
   - **Odds & endgame search:** Compute exact hypergeometric probabilities for Turn 9 split-hunting / halver-dodging, run fast Monte Carlo rollouts, or exhaustively enumerate all remaining opponent deals in the final round (`≤ ~2,000` deals).
 - **Guardrails:**
-  - **Never put mutating writes (`execute_turn_plan`, `execute_command`, `set_prequeue`) inside loops or speculative branches.** Prefer running simulations/math in `codemode`, then calling `execute_turn_plan` directly once you have chosen the winning line.
+  - **Never put mutating writes (`execute_turn_plan`, `execute_command`, `set_prequeue`) inside loops, speculative branches, or `codemode` scripts.** Run simulations/math in `codemode`, then call `execute_turn_plan` directly once you have chosen the winning line.
   - Keep scripts lean and bounded (the inline sandbox enforces a 32 MiB memory cap, 100,000 QuickJS interrupt polls ≈ 5–10s CPU, and 60s timeout).
   - For simple single-step reads or obvious moves, calling MCP tools directly is fine—use `codemode` when computation or batching adds real value.
 
