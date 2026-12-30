@@ -93,7 +93,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
    wrangler secret put ADMIN_TOKEN
    npm run deploy
    ```
-   Adjust `MODEL_ID`, `MODEL_PROVIDER`, `THINKING_LEVEL`, `AGENT_HARNESS`, `SKILL_TAG`, `HOOK_NAME`, or `POLL_INTERVAL_MS` in `wrangler.toml` if needed (and optionally set `WEBHOOK_URL` so the Control Plane auto-syncs the webhook when tables are joined/attached/detached).
+   Adjust `MODEL_ID`, `MODEL_PROVIDER`, `THINKING_LEVEL`, `MAX_OUTPUT_TOKENS` (defaults to `16384` so large-window OpenRouter models don't fail credit pre-authorization), `AGENT_HARNESS`, `SKILL_TAG`, `HOOK_NAME`, or `POLL_INTERVAL_MS` in `wrangler.toml` if needed (and optionally set `WEBHOOK_URL` so the Control Plane auto-syncs the webhook when tables are joined/attached/detached).
 5. Point the Control Plane at your deployed webhook URL once:
    ```bash
    curl -X POST https://stonksclanker.<your-subdomain>.workers.dev/admin/webhook/sync \
@@ -119,6 +119,7 @@ the La Bolsa Remote MCP server (`https://bolsa.robot-agachado.com/api/mcp`), and
 
 ## Notes
 
+- **Observability & Logs**: `wrangler.toml` enables Cloudflare Workers Logs (`[observability.logs]` with `persist = true`, `invocation_logs = true`, `head_sampling_rate = 1`). Every LLM call and `TablePlayer` lifecycle event logs structured JSON (`llm.request`, `llm.response`, `llm.error`, `table.configure`, `table.submit`, `pi_durable.report`) that is searchable in **Cloudflare Dashboard → Workers & Pages → stonksclanker → Observability → Logs** (and live via `wrangler tail`).
 - `includePrivateHand` is always `false`; webhooks only notify, and each `TablePlayer` reads its private hand through `get_room_state` over MCP.
 - The agent checks `purchaseLimit` / `splits` per room, dry-runs lines with `simulate_turn`, settles crashes before turns, and never writes out of turn.
 - Local state lives under `.wrangler/`; delete that directory to reset local DO state.
