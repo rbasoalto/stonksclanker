@@ -131,13 +131,29 @@ export function summarizeEntry(entry: {
     }
   }
 
+  const stopReason = typeof first.stopReason === "string" ? first.stopReason : undefined;
+  const errorMessage =
+    typeof first.errorMessage === "string" && first.errorMessage.trim().length > 0
+      ? truncateText(first.errorMessage.trim())
+      : undefined;
+  const provider = typeof first.provider === "string" ? first.provider : undefined;
+  const model = typeof first.model === "string" ? first.model : undefined;
+  const isError =
+    first.isError === true ||
+    stopReason === "error" ||
+    Boolean(errorMessage);
+
   return {
     id: String(entry.id),
     kind: entry.kind,
     role,
     timestamp,
     ...(typeof first.toolName === "string" ? { toolName: first.toolName } : {}),
-    ...(typeof first.isError === "boolean" ? { isError: first.isError } : {}),
+    ...(isError ? { isError: true } : typeof first.isError === "boolean" ? { isError: first.isError } : {}),
+    ...(stopReason ? { stopReason } : {}),
+    ...(errorMessage ? { errorMessage } : {}),
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
     ...(text ? { text } : {}),
     ...(thinking ? { thinking } : {}),
     ...(toolCalls.length > 0 ? { toolCalls } : {}),

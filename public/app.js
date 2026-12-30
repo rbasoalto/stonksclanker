@@ -724,7 +724,9 @@ async function loadTranscript(roomId, { all = false } = {}) {
 
   list.innerHTML = entries
     .map((e) => {
-      const label = e.toolName ? `tool:${e.toolName}` : e.role || e.kind;
+      const baseLabel = e.toolName ? `tool:${e.toolName}` : e.role || e.kind;
+      const modelTag = e.isError && e.model ? ` · ${e.provider ? `${e.provider}/` : ""}${e.model}` : "";
+      const label = `${baseLabel}${modelTag}`;
       const toolCallsHtml = (e.toolCalls || [])
         .map((tc) => {
           if (tc.name === "codemode" && tc.arguments && typeof tc.arguments.code === "string") {
@@ -747,6 +749,7 @@ async function loadTranscript(roomId, { all = false } = {}) {
             <span>${e.timestamp ? esc(formatClock(e.timestamp)) : esc(e.kind)}</span>
           </div>
           ${e.thinking ? `<div class="entry-thinking">${esc(e.thinking)}</div>` : ""}
+          ${e.errorMessage ? `<p class="entry-text">${esc(e.errorMessage)}</p>` : ""}
           ${e.text ? `<p class="entry-text">${esc(e.text)}</p>` : ""}
           ${toolCallsHtml ? `<div class="entry-tools">${toolCallsHtml}</div>` : ""}
           ${nestedCallsHtml ? `<div class="entry-tools">${nestedCallsHtml}</div>` : ""}

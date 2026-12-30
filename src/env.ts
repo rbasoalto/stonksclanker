@@ -20,6 +20,21 @@ export interface Env {
   HOOK_NAME?: string;
   /** Optional control-plane fallback poll interval in milliseconds (default 120000, min 15000). */
   POLL_INTERVAL_MS?: string;
+  /** Optional per-request max output tokens cap (default 16384; prevents OpenRouter credit pre-auth 402s on 1M-window models). */
+  MAX_OUTPUT_TOKENS?: string;
+}
+
+export const DEFAULT_MAX_OUTPUT_TOKENS = 16_384;
+const MIN_MAX_OUTPUT_TOKENS = 1_024;
+const MAX_ALLOWED_OUTPUT_TOKENS = 128_000;
+
+export function parseMaxOutputTokens(value: string | undefined | null): number {
+  if (!value) return DEFAULT_MAX_OUTPUT_TOKENS;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < MIN_MAX_OUTPUT_TOKENS) {
+    return DEFAULT_MAX_OUTPUT_TOKENS;
+  }
+  return Math.min(MAX_ALLOWED_OUTPUT_TOKENS, Math.floor(parsed));
 }
 
 export const SUPPORTED_MODEL_PROVIDERS = ["fireworks", "openrouter"] as const;

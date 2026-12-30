@@ -104,7 +104,9 @@ export class TablePlayer implements DurableObject {
         console.error("MCP initialization failed during TablePlayer startup; will retry lazily", error);
       }
 
-      const models = createBolsaModels(this.env);
+      const models = createBolsaModels(this.env, {
+        getRoomId: () => this.#resolvedConfig.roomId,
+      });
 
       const onWake = (wake: Wake) => {
         void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed"));
@@ -129,7 +131,13 @@ export class TablePlayer implements DurableObject {
             },
           },
           onReport: (report) => {
-            console.error("pi-durable report", JSON.stringify(report));
+            console.error({
+              event: "pi_durable.report",
+              roomId: this.#resolvedConfig.roomId ?? null,
+              provider: this.#resolvedConfig.modelProvider,
+              modelId: this.#resolvedConfig.modelId,
+              report,
+            });
           },
         },
         harnessContext,
@@ -250,6 +258,13 @@ export class TablePlayer implements DurableObject {
         },
         BACKGROUND_CONTEXT,
       );
+      console.log({
+        event: "table.configure",
+        roomId: this.#resolvedConfig.roomId ?? null,
+        provider: desiredModel.provider,
+        modelId: desiredModel.modelId,
+        thinkingLevel: desiredThinkingLevel,
+      });
     }
   }
 
@@ -290,6 +305,14 @@ export class TablePlayer implements DurableObject {
       { type: "input", content, requestId: idempotencyKey },
       BACKGROUND_CONTEXT,
     );
+    console.log({
+      event: "table.submit",
+      roomId: this.#resolvedConfig.roomId ?? null,
+      requestId: idempotencyKey,
+      submissionId: String(submission.id),
+      provider: this.#resolvedConfig.modelProvider,
+      modelId: this.#resolvedConfig.modelId,
+    });
     return { accepted: true, id: String(submission.id) };
   }
 

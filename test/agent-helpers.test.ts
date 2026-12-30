@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parsePollIntervalMs, parseThinkingLevel } from "../src/env.js";
+import { parseMaxOutputTokens, parsePollIntervalMs, parseThinkingLevel } from "../src/env.js";
 import { runtimeSection } from "../src/prompt.js";
 import { eventPrompt, pollFingerprint, shouldWakeForWebhook, summarizeEntry } from "../src/table-helpers.js";
 import type { LaBolsaWebhookEvent } from "../src/webhook.js";
@@ -31,7 +31,7 @@ describe("prompt and agent helpers", () => {
     expect(a).toContain("Assigned table roomId: room_42");
   });
 
-  it("parses thinking levels and poll intervals with safe defaults", () => {
+  it("parses thinking levels, poll intervals, and max output tokens with safe defaults", () => {
     expect(parseThinkingLevel(undefined)).toBe("low");
     expect(parseThinkingLevel("invalid")).toBe("low");
     expect(parseThinkingLevel("high")).toBe("high");
@@ -41,6 +41,12 @@ describe("prompt and agent helpers", () => {
     expect(parsePollIntervalMs("5000")).toBe(120_000); // below 15s floor
     expect(parsePollIntervalMs("not-a-number")).toBe(120_000);
     expect(parsePollIntervalMs("60000")).toBe(60_000);
+
+    expect(parseMaxOutputTokens(undefined)).toBe(16_384);
+    expect(parseMaxOutputTokens("bad")).toBe(16_384);
+    expect(parseMaxOutputTokens("500")).toBe(16_384); // below 1024 floor -> default
+    expect(parseMaxOutputTokens("999999")).toBe(128_000);
+    expect(parseMaxOutputTokens("32768")).toBe(32_768);
   });
 
   it("filters non-actionable informational webhooks", () => {
@@ -104,6 +110,33 @@ describe("prompt and agent helpers", () => {
         { name: "simulate_turn", args: "{\"cardId\":\"c_a\"}", status: "ok", durationMs: 42 },
         { name: "simulate_turn", args: "{\"cardId\":\"c_b\"}", status: "error", error: "bad trade" },
       ],
+    });
+  });
+
+  it("surfaces assistant errorMessage, stopReason, and provider/model in summarizeEntry", () => {
+    const summary = summarizeEntry({
+      id: "entry_11",
+      kind: "message",
+      model: [
+        {
+          role: "assistant",
+          provider: "openrouter",
+          model: "google/gemini-4-neon",
+          stopReason: "error",
+          errorMessage: "402: This request requires more credits, or fewer max_tokens.",
+          timestamp: 1_700_000_000_500,
+          content: [],
+        },
+      ],
+    });
+    expect(summary).toMatchObject({
+      id: "entry_11",
+      role: "assistant",
+      isError: true,
+      stopReason: "error",
+      provider: "openrouter",
+      model: "google/gemini-4-neon",
+      errorMessage: "402: This request requires more credits, or fewer max_tokens.",
     });
   });
 });
