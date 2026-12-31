@@ -226,4 +226,72 @@ describe("BolsaMcp retry, concurrency, and identity enforcement", () => {
       skillTag: "stonksclanker-v1",
     });
   });
+
+  it("enforces per-match chatBudget on post_room_chat and skips calls past the limit", async () => {
+    const sent: string[] = [];
+    const chatCalls: Array<Record<string, unknown>> = [];
+    const toolsWithChatIdentity: McpTool[] = SAMPLE_TOOLS.map((t) =>
+      t.name === "post_room_chat"
+        ? {
+            ...t,
+            inputSchema: {
+              type: "object",
+              properties: {
+                roomId: { type: "string" },
+                text: { type: "string" },
+                agentIdentity: { type: "object" },
+              },
+              required: ["roomId", "text"],
+            },
+          }
+        : t,
+    );
+
+    const mcp = new BolsaMcp({
+      url: "https://bolsa.example/mcp",
+      pat: "pat",
+      agentModel: "google/gemini-4-hydrogen",
+      agentHarness: "pi-durable",
+      skillTag: "stonksclanker-v1",
+      chatBudget: {
+        maxPerMatch: 3,
+        getSentCount: () => sent.length,
+        recordSent: (text) => sent.push(text),
+      },
+      createClient: async (): Promise<McpClientLike> => ({
+        connectionState: "connected",
+        close: vi.fn().mockResolvedValue(undefined),
+        listTools: vi.fn().mockResolvedValue(toolsWithChatIdentity),
+        callTool: vi.fn(async (name, args) => {
+          if (name === "post_room_chat") chatCalls.push(args);
+          return okResult("posted");
+        }),
+      }),
+    });
+
+    const ext = await mcp.buildExtension();
+    const chatTool = ext.tools?.find((t) => t.name === "post_room_chat");
+    expect(chatTool).toBeDefined();
+
+    const api = { details: vi.fn().mockResolvedValue(undefined) } as never;
+    for (const line of ["Sorry Mike!", "Thanks for the free split!", "So long, suckers!"]) {
+      const res = await chatTool!.execute({ roomId: "r1", text: line } as never, api, BACKGROUND_CONTEXT);
+      expect(res.isError).toBe(false);
+    }
+
+    const fourth = await chatTool!.execute(
+      { roomId: "r1", text: "One too many taunts!" } as never,
+      api,
+      BACKGROUND_CONTEXT,
+    );
+    expect(fourth.isError).toBe(false);
+    expect((fourth.output?.[0] as { text: string } | undefined)?.text).toContain("3/3");
+    expect(sent).toEqual(["Sorry Mike!", "Thanks for the free split!", "So long, suckers!"]);
+    expect(chatCalls).toHaveLength(3);
+    expect(chatCalls[0]!.agentIdentity).toEqual({
+      model: "google/gemini-4-hydrogen",
+      harness: "pi-durable",
+      skillTag: "stonksclanker-v1",
+    });
+  });
 });
