@@ -47,6 +47,17 @@ function formatMoney(raw) {
   return `$${num.toLocaleString("en-US")}`;
 }
 
+function parseTimestamp(raw) {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    const asNum = Number(raw);
+    if (Number.isFinite(asNum)) return asNum;
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
 function formatRelative(ms) {
   if (!ms) return "—";
   const diffSec = Math.round((ms - Date.now()) / 1000);
@@ -56,7 +67,9 @@ function formatRelative(ms) {
   const secs = abs % 60;
   if (mins < 60) return diffSec >= 0 ? `in ${mins}m ${secs}s` : `${mins}m ago`;
   const hours = Math.floor(mins / 60);
-  return diffSec >= 0 ? `in ${hours}h ${mins % 60}m` : `${hours}h ago`;
+  if (hours < 24) return diffSec >= 0 ? `in ${hours}h ${mins % 60}m` : `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return diffSec >= 0 ? `in ${days}d ${hours % 24}h` : `${days}d ago`;
 }
 
 function formatClock(ms) {
@@ -263,6 +276,13 @@ function getMergedTables() {
 
   for (const room of seated) {
     seen.add(room.roomId);
+    const updatedAt = Math.max(
+      parseTimestamp(room.updatedAt),
+      parseTimestamp(room.createdAt),
+      parseTimestamp(room.enrollment?.updatedAt),
+      parseTimestamp(room.enrollment?.lastEventAt),
+      parseTimestamp(room.enrollment?.enrolledAt),
+    );
     rows.push({
       roomId: room.roomId,
       name: room.name || shortId(room.roomId),
@@ -279,11 +299,17 @@ function getMergedTables() {
       options: room.options || {},
       enrollment: room.enrollment || null,
       liveTable: tableStatusById.get(room.roomId) || null,
+      updatedAt,
     });
   }
 
   for (const enr of enrolled) {
     if (seen.has(enr.roomId)) continue;
+    const updatedAt = Math.max(
+      parseTimestamp(enr.updatedAt),
+      parseTimestamp(enr.lastEventAt),
+      parseTimestamp(enr.enrolledAt),
+    );
     rows.push({
       roomId: enr.roomId,
       name: enr.notes || shortId(enr.roomId),
@@ -300,17 +326,12 @@ function getMergedTables() {
       options: {},
       enrollment: enr,
       liveTable: tableStatusById.get(enr.roomId) || null,
+      updatedAt,
     });
   }
 
-  // Sort: active clanker first, then paused, then playing human, then completed/detached/finished
-  const weight = (r) => {
-    if (r.enrollment?.status === "active") return 0;
-    if (r.enrollment?.status === "paused") return 1;
-    if (r.gameStatus !== "finished" && r.enrollment?.status !== "completed" && r.enrollment?.status !== "detached") return 2;
-    return 3;
-  };
-  rows.sort((a, b) => weight(a) - weight(b));
+  // Sort newest first by most recent activity timestamp.
+  rows.sort((a, b) => (b.updatedAt - a.updatedAt) || a.roomId.localeCompare(b.roomId));
   return rows;
 }
 
@@ -406,6 +427,10 @@ function renderTables() {
         }
       }
 
+      const updatedMeta = r.updatedAt
+        ? `<span title="${esc(new Date(r.updatedAt).toLocaleString())}">· ${esc(formatRelative(r.updatedAt))}</span>`
+        : "";
+
       return `
         <tr>
           <td>
@@ -416,6 +441,7 @@ function renderTables() {
             </div>
             <div class="room-meta">
               <button class="room-id-chip" data-copy="${esc(r.roomId)}" title="Copy room UUID">${esc(shortId(r.roomId))}</button>
+              ${updatedMeta}
               ${variants.length ? `<span>· ${esc(variants.join(" · "))}</span>` : ""}
               ${enr?.notes ? `<span>· ${esc(enr.notes)}</span>` : ""}
             </div>
