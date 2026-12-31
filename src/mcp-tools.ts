@@ -17,6 +17,12 @@ export interface McpClientLike {
   callTool(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
 }
 
+export interface ChatBudget {
+  maxPerMatch: number;
+  getSentCount(): number;
+  recordSent(text: string): void;
+}
+
 export interface BolsaMcpConfig {
   url: string;
   pat: string;
@@ -24,6 +30,8 @@ export interface BolsaMcpConfig {
   agentHarness: string;
   skillTag: string;
   allowedTools?: readonly string[];
+  /** Optional per-match rate limit for post_room_chat to prevent spam. */
+  chatBudget?: ChatBudget;
   /** Optional factory for tests. */
   createClient?: () => Promise<McpClientLike>;
 }
@@ -259,6 +267,21 @@ export class BolsaMcp {
           maxLines: 4_000,
         },
         execute: async (args, api, context) => {
+          if (mcpTool.name === "post_room_chat" && this.config.chatBudget) {
+            const sent = this.config.chatBudget.getSentCount();
+            const max = this.config.chatBudget.maxPerMatch;
+            if (sent >= max) {
+              return {
+                output: [
+                  {
+                    type: "text" as const,
+                    text: `Chat taunt budget reached (${sent}/${max} messages sent this match); skipping message.`,
+                  },
+                ],
+                isError: false,
+              };
+            }
+          }
           if (!isSafeReplayTool(mcpTool.name) && !this.#identityDeclared) {
             try {
               await this.declareIdentity();
@@ -281,6 +304,15 @@ export class BolsaMcp {
           const result = await this.call(mcpTool.name, effectiveArgs);
           const { text, isError } = resultToText(result);
           if (!isError) {
+            if (mcpTool.name === "post_room_chat" && this.config.chatBudget) {
+              const sentText =
+                typeof effectiveArgs.text === "string"
+                  ? effectiveArgs.text
+                  : typeof effectiveArgs.message === "string"
+                    ? effectiveArgs.message
+                    : "";
+              this.config.chatBudget.recordSent(sentText);
+            }
             await api.details({ tool: mcpTool.name, bytes: text.length } as never, context);
           }
           return {

@@ -34,6 +34,7 @@ interface StoredTableMeta {
 
 const DEFAULT_MAX_TURNS = 35;
 const POLL_DEDUPE_WINDOW_MS = 300_000;
+const MAX_CHAT_MESSAGES_PER_MATCH = 3;
 const CODEMODE_MEMORY_LIMIT_BYTES = 32 * 1024 * 1024;
 const CODEMODE_INTERRUPT_BUDGET = 100_000;
 const CODEMODE_TIMEOUT_MS = 60_000;
@@ -166,6 +167,34 @@ export class TablePlayer implements DurableObject {
         overrides_json TEXT
       )
     `);
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS stonksclanker_chat_meta (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        sent_count INTEGER NOT NULL DEFAULT 0
+      )
+    `);
+  }
+
+  #readChatCount(): number {
+    const rows = this.ctx.storage.sql
+      .exec<{ sent_count: number }>("SELECT sent_count FROM stonksclanker_chat_meta WHERE id = 1")
+      .toArray();
+    return rows[0]?.sent_count ?? 0;
+  }
+
+  #incrementChatCount(): number {
+    const next = this.#readChatCount() + 1;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO stonksclanker_chat_meta (id, sent_count)
+       VALUES (1, ?)
+       ON CONFLICT(id) DO UPDATE SET sent_count = excluded.sent_count`,
+      next,
+    );
+    return next;
+  }
+
+  #resetChatCount(): void {
+    this.ctx.storage.sql.exec("DELETE FROM stonksclanker_chat_meta WHERE id = 1");
   }
 
   #readMeta(): StoredTableMeta {
@@ -208,6 +237,20 @@ export class TablePlayer implements DurableObject {
       agentModel: config.modelId,
       agentHarness: config.agentHarness,
       skillTag: config.skillTag,
+      chatBudget: {
+        maxPerMatch: MAX_CHAT_MESSAGES_PER_MATCH,
+        getSentCount: () => this.#readChatCount(),
+        recordSent: (text) => {
+          const sentCount = this.#incrementChatCount();
+          console.log({
+            event: "table.chat",
+            roomId: this.#resolvedConfig.roomId ?? null,
+            sentCount,
+            maxPerMatch: MAX_CHAT_MESSAGES_PER_MATCH,
+            text,
+          });
+        },
+      },
     });
   }
 
@@ -428,6 +471,7 @@ export class TablePlayer implements DurableObject {
       try {
         const body = (await request.json().catch(() => ({}))) as { handoff?: string };
         await this.#root.reset(body.handoff, BACKGROUND_CONTEXT);
+        this.#resetChatCount();
         await this.#arm(this.#harness.wake());
         return Response.json({ ok: true, roomId: this.#resolvedConfig.roomId ?? null, action: "reset" });
       } catch (error) {
